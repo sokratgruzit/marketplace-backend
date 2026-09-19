@@ -1,7 +1,7 @@
 import { eq } from "drizzle-orm";
 import { db } from "../../config/database";
 import { inventories } from "./inventory.schema";
-import { eventBus } from "../../shared/event-bus";
+// import { eventBus } from "../../shared/event-bus";
 import { logger } from "../../shared/logger";
 
 export class InventoryService {
@@ -84,10 +84,10 @@ export class InventoryService {
         { productId, addedAmount: amount },
       );
 
-      await eventBus.publish("inventory", "inventory.stock_updated", {
-        productId: updatedStock.productId,
-        availableStock: updatedStock.stock - updatedStock.reserved,
-      });
+      // await eventBus.publish("inventory", "inventory.stock_updated", {
+      //   productId: updatedStock.productId,
+      //   availableStock: updatedStock.stock - updatedStock.reserved,
+      // });
 
       return updatedStock;
     } catch (error: any) {
@@ -151,10 +151,10 @@ export class InventoryService {
         { productId, exactAmount },
       );
 
-      await eventBus.publish("inventory", "inventory.stock_updated", {
-        productId: updatedStock.productId,
-        availableStock: updatedStock.stock - updatedStock.reserved,
-      });
+      // await eventBus.publish("inventory", "inventory.stock_updated", {
+      //   productId: updatedStock.productId,
+      //   availableStock: updatedStock.stock - updatedStock.reserved,
+      // });
 
       return updatedStock;
     } catch (error: any) {
@@ -279,10 +279,10 @@ export class InventoryService {
         { productId, quantity },
       );
 
-      await eventBus.publish("inventory", "inventory.stock_updated", {
-        productId: updatedStock.productId,
-        availableStock: updatedStock.stock - updatedStock.reserved,
-      });
+      // await eventBus.publish("inventory", "inventory.stock_updated", {
+      //   productId: updatedStock.productId,
+      //   availableStock: updatedStock.stock - updatedStock.reserved,
+      // });
     } catch (error: any) {
       logger.error(
         "inventory-service",
@@ -330,10 +330,10 @@ export class InventoryService {
         { productId, quantity },
       );
 
-      await eventBus.publish("inventory", "inventory.stock_updated", {
-        productId: updatedStock.productId,
-        availableStock: updatedStock.stock - updatedStock.reserved,
-      });
+      // await eventBus.publish("inventory", "inventory.stock_updated", {
+      //   productId: updatedStock.productId,
+      //   availableStock: updatedStock.stock - updatedStock.reserved,
+      // });
     } catch (error: any) {
       logger.error(
         "inventory-service",

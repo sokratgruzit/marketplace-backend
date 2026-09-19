@@ -6,8 +6,10 @@ import {
   vendorBalances,
   vendorInvoiceSplits,
 } from "./billing.schema";
-import { eventBus } from "../../shared/event-bus";
 import { logger } from "../../shared/logger";
+import { sagaProcesses } from "../saga/saga.schema";
+import { orderSagaQueue } from "../saga/saga.queue";
+import { OrderSagaStep, OrderSagaPayload } from "../saga/saga.types";
 
 export interface InvoiceSplitInput {
   vendorId: string;
@@ -124,13 +126,44 @@ export class BillingService {
         orderId: result.orderId,
       });
 
-      // Publish notification event across module borders strictly matching the new 3-argument Outbox signature
-      await eventBus.publish("billing", "billing.invoice_paid", {
-        invoiceId: result.id,
-        orderId: result.orderId,
-        userId: result.userId,
-        amount: result.amount,
-      });
+      // =======================================================================
+      // ВНЕДРЕНИЕ САГИ: Передаем управление воркеру для финализации заказа
+      // =======================================================================
+      const [associatedSaga] = await db
+        .select()
+        .from(sagaProcesses)
+        .where(eq(sagaProcesses.orderId, result.orderId))
+        .limit(1);
+
+      if (associatedSaga) {
+        // Приводим payload типа unknown к строгому интерфейсу для BullMQ
+        const sagaPayload = associatedSaga.payload as OrderSagaPayload;
+
+        // Двигаем шаг саги в ожидание обработки платежа воркером
+        await db
+          .update(sagaProcesses)
+          .set({
+            currentStep: OrderSagaStep.PAYMENT_PENDING,
+            updatedAt: new Date(),
+          })
+          .where(eq(sagaProcesses.id, associatedSaga.id));
+
+        // Мгновенно будим воркер BullMQ через Redis для начисления денег и списания склада
+        await orderSagaQueue.add(
+          `order-payment-confirmation-${result.orderId}`,
+          sagaPayload,
+          { jobId: associatedSaga.id },
+        );
+
+        logger.info(
+          "billing-service",
+          "Saga execution context successfully advanced to payment processing",
+          {
+            orderId: result.orderId,
+            sagaId: associatedSaga.id,
+          },
+        );
+      }
 
       return result;
     } catch (error: any) {

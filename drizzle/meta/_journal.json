@@ -57,6 +57,13 @@
       "when": 1789776151611,
       "tag": "0007_living_hitman",
       "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1789794009988,
+      "tag": "0008_wise_black_bird",
+      "breakpoints": true
     }
   ]
 }

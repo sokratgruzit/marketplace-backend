@@ -1,4 +1,3 @@
-// Pure TypeScript - Drizzle CLI will completely ignore this file
 export const OrderStatus = {
   PENDING: "pending",
   PAID: "paid",

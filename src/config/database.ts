@@ -10,6 +10,7 @@ import * as inventorySchema from "../modules/inventory/inventory.schema";
 import * as billingSchema from "../modules/billing/billing.schema";
 import * as notificationsSchema from "../modules/notifications/notifications.schema";
 import * as sharedSchema from "../shared/outbox.schema";
+import * as sagaSchema from "../modules/saga/saga.schema";
 
 // Забираем URL пулера для работы самого приложения
 const connectionString = process.env.DATABASE_URL_APP;
@@ -41,6 +42,7 @@ export const db = drizzle(client, {
     ...billingSchema,
     ...notificationsSchema,
     ...sharedSchema,
+    ...sagaSchema,
   },
 });
 

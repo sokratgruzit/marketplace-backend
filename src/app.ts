@@ -1,4 +1,5 @@
 import "dotenv/config";
+import "./modules/saga/saga.worker";
 import express, { Request, Response } from "express";
 import { migrate } from "drizzle-orm/postgres-js/migrator";
 import { db } from "./config/database";
@@ -15,7 +16,7 @@ import { initCartEvents } from "./modules/cart/cart.events";
 import { initInventoryEvents } from "./modules/inventory/inventory.events";
 import { initBillingEvents } from "./modules/billing/billing.events";
 import { initNotificationsEvents } from "./modules/notifications/notifications.events";
-import { initOrdersEvents } from "./modules/orders/orders.events";
+// import { initOrdersEvents } from "./modules/orders/orders.events";
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -26,7 +27,7 @@ initCartEvents();
 initInventoryEvents();
 initBillingEvents();
 initNotificationsEvents();
-initOrdersEvents();
+// initOrdersEvents();
 
 app.use("/api/users", usersRouter);
 app.use("/api/catalog", catalogRouter);

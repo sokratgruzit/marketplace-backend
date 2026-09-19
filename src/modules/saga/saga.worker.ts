@@ -1,0 +1,315 @@
+import { Worker, Job } from "bullmq";
+import { eq } from "drizzle-orm";
+import { db } from "../../config/database";
+import { redisConnection } from "../../config/redis";
+import { ORDER_SAGA_QUEUE_NAME } from "./saga.queue";
+import { sagaProcesses } from "./saga.schema";
+import { SagaStatus, OrderSagaStep, OrderSagaPayload } from "./saga.types";
+import { inventoryService } from "../inventory/inventory.service";
+import { billingService } from "../billing/billing.service";
+import { ordersService } from "../orders/orders.service";
+import { logger } from "../../shared/logger";
+import { inventories } from "../inventory/inventory.schema";
+
+/**
+ * Фоновый воркер BullMQ для поэтапного выполнения шагов Саги
+ */
+export const orderSagaWorker = new Worker<OrderSagaPayload>(
+  ORDER_SAGA_QUEUE_NAME,
+  async (job: Job<OrderSagaPayload>) => {
+    const sagaId = job.id!; // UUID строки процесса из PostgreSQL
+    const payload = job.data;
+    const { orderId } = payload;
+
+    logger.info(
+      "saga-worker",
+      "Acquired saga task execution lease from Redis",
+      { sagaId, orderId },
+    );
+
+    try {
+      // 0. ВЫЧИТКА СВЕЖЕГО СТАТУСА: Узнаем текущую фазу процесса из базы данных
+      const [currentSagaRecord] = await db
+        .select()
+        .from(sagaProcesses)
+        .where(eq(sagaProcesses.id, sagaId))
+        .limit(1);
+
+      if (!currentSagaRecord) {
+        throw new Error(
+          `Saga process record with ID ${sagaId} not found in database`,
+        );
+      }
+
+      // Если сага уже завершена или сломана — игнорируем повторный вызов
+      if (
+        currentSagaRecord.status === SagaStatus.COMPLETED ||
+        currentSagaRecord.status === SagaStatus.FAILED
+      ) {
+        logger.info(
+          "saga-worker",
+          "Saga process is already finalized. Terminating task execution",
+          {
+            sagaId,
+            status: currentSagaRecord.status,
+          },
+        );
+        return;
+      }
+
+      // =======================================================================
+      // ВЕТВЛЕНИЕ: ЕСЛИ ЭТО ПИНОК ОПЛАТЫ ИЗ БИЛЛИНГА (PAYMENT_PENDING)
+      // =======================================================================
+      if (currentSagaRecord.currentStep === OrderSagaStep.PAYMENT_PENDING) {
+        logger.info(
+          "saga-worker",
+          "Executing Step 3: Finalizing order upon successful invoice settlement...",
+          { orderId },
+        );
+
+        try {
+          // 1. Списание склада: Переводим временный резерв в физическое уменьшение stock
+          for (const item of payload.items) {
+            await inventoryService.confirmReservation(
+              item.productId,
+              item.quantity,
+            );
+          }
+
+          // 2. Начисление холдов продавцам: Распределяем заблокированный кэш на балансы вендоров
+          const splits = payload.items.map((item) => ({
+            vendorId: item.vendorId,
+            amount: item.price * item.quantity,
+          }));
+
+          for (const split of splits) {
+            if (split.vendorId && split.amount > 0) {
+              await billingService.holdVendorFunds(
+                split.vendorId,
+                split.amount,
+              );
+            }
+          }
+
+          // 4. Закрываем Сагу в БД со статусом COMPLETED
+          await db
+            .update(sagaProcesses)
+            .set({
+              status: SagaStatus.COMPLETED,
+              currentStep: OrderSagaStep.CONFIRMED,
+              updatedAt: new Date(),
+            })
+            .where(eq(sagaProcesses.id, sagaId));
+
+          logger.info(
+            "saga-worker",
+            "Step 3 completed successfully. Saga pipeline closed with COMPLETED status",
+            {
+              orderId,
+              sagaId,
+            },
+          );
+          return;
+        } catch (paymentFinalizeError: any) {
+          logger.error(
+            "saga-worker",
+            "Step 3 Failed: Fatal error during escrow allocation",
+            {
+              orderId,
+              error: paymentFinalizeError.message,
+            },
+          );
+
+          await db
+            .update(sagaProcesses)
+            .set({
+              status: SagaStatus.FAILED,
+              currentStep: OrderSagaStep.FAILED,
+              errorLog: `Payment commit failed: ${paymentFinalizeError.message}`,
+              updatedAt: new Date(),
+            })
+            .where(eq(sagaProcesses.id, sagaId));
+
+          throw paymentFinalizeError;
+        }
+      }
+
+      // =======================================================================
+      // ВЕТВЛЕНИЕ: СТАРТ САГИ (ВЫПОЛНЯЕТСЯ ПРИ СОЗДАНИИ ЗАКАЗА)
+      // =======================================================================
+
+      // Переводим глобальный статус в обработку
+      await db
+        .update(sagaProcesses)
+        .set({ status: SagaStatus.PROCESSING, updatedAt: new Date() })
+        .where(eq(sagaProcesses.id, sagaId));
+
+      // ШАГ 1: БРОНИРОВАНИЕ ТОВАРА НА СКЛАДЕ
+      logger.info("saga-worker", "Executing Step 1: Reserving stock pools...", {
+        orderId,
+      });
+
+      try {
+        // ИСПРАВЛЕНИЕ: Переносим логику в одну атомарную транзакцию саги с жестким FOR UPDATE
+        await db.transaction(async (tx) => {
+          for (const item of payload.items) {
+            // 1. Селект с блокировкой строки напрямую
+            const [stockRecord] = await tx
+              .select()
+              .from(inventories)
+              .where(eq(inventories.productId, item.productId))
+              .for("update")
+              .limit(1);
+
+            if (!stockRecord) {
+              throw new Error(
+                `Inventory record not found for product ID: ${item.productId}`,
+              );
+            }
+
+            // 2. Валидация остатка на месте
+            const availableStock = stockRecord.stock - stockRecord.reserved;
+            if (availableStock < item.quantity) {
+              throw new Error(
+                `Insufficient stock available for product ID: ${item.productId}. Requested: ${item.quantity}, Available: ${availableStock}`,
+              );
+            }
+
+            // 3. Атомарное обновление резерва внутри транзакции
+            await tx
+              .update(inventories)
+              .set({
+                reserved: stockRecord.reserved + item.quantity,
+                updatedAt: new Date(),
+              })
+              .where(eq(inventories.productId, item.productId));
+          }
+        });
+
+        await db
+          .update(sagaProcesses)
+          .set({
+            currentStep: OrderSagaStep.ISSUE_INVOICE,
+            updatedAt: new Date(),
+          })
+          .where(eq(sagaProcesses.id, sagaId));
+      } catch (stockError: any) {
+        logger.warn(
+          "saga-worker",
+          "Step 1 Failed: Insufficient stock. Triggering rollback...",
+          { orderId },
+        );
+
+        await db
+          .update(sagaProcesses)
+          .set({
+            status: SagaStatus.FAILED,
+            currentStep: OrderSagaStep.CANCELLED,
+            errorLog: stockError.message,
+            updatedAt: new Date(),
+          })
+          .where(eq(sagaProcesses.id, sagaId));
+
+        await ordersService.cancelOrder(orderId, "system_compensation");
+        return;
+      }
+
+      logger.info(
+        "saga-worker",
+        "Step 1 completed successfully. Moving forward...",
+        { orderId },
+      );
+
+      // ШАГ 2: АВТОМАТИЧЕСКОЕ ВЫСТАВЛЕНИЕ ИНВОЙСА
+      logger.info(
+        "saga-worker",
+        "Executing Step 2: Issuing customer invoice with isolated splits...",
+        { orderId },
+      );
+
+      try {
+        const splits = payload.items.map((item) => ({
+          vendorId: item.vendorId,
+          amount: item.price * item.quantity,
+        }));
+
+        const invoice = await billingService.createInvoice(
+          orderId,
+          payload.userId,
+          payload.totalPrice,
+          splits,
+        );
+
+        await db
+          .update(sagaProcesses)
+          .set({
+            currentStep: OrderSagaStep.PAYMENT_PENDING,
+            payload: { ...payload, invoiceId: invoice.id },
+            updatedAt: new Date(),
+          })
+          .where(eq(sagaProcesses.id, sagaId));
+
+        logger.info(
+          "saga-worker",
+          "Step 2 completed. Saga transition successfully set to PAYMENT_PENDING",
+          {
+            orderId,
+            invoiceId: invoice.id,
+          },
+        );
+      } catch (billingError: any) {
+        logger.error(
+          "saga-worker",
+          "Step 2 Failed: Billing generation crashed. Rolling back stock...",
+          { orderId },
+        );
+
+        await db
+          .update(sagaProcesses)
+          .set({
+            status: SagaStatus.FAILED,
+            currentStep: OrderSagaStep.CANCELLED,
+            errorLog: billingError.message,
+            updatedAt: new Date(),
+          })
+          .where(eq(sagaProcesses.id, sagaId));
+
+        for (const item of payload.items) {
+          await inventoryService.releaseReservation(
+            item.productId,
+            item.quantity,
+          );
+        }
+
+        await ordersService.cancelOrder(orderId, "system_compensation");
+        return;
+      }
+    } catch (criticalError: any) {
+      logger.error(
+        "saga-worker",
+        "Fatal exception caught inside saga processing loop",
+        {
+          sagaId,
+          error: criticalError.message,
+        },
+      );
+
+      await db
+        .update(sagaProcesses)
+        .set({
+          status: SagaStatus.FAILED,
+          errorLog: criticalError.message,
+          updatedAt: new Date(),
+        })
+        .where(eq(sagaProcesses.id, sagaId));
+
+      throw criticalError;
+    }
+  },
+  { connection: redisConnection, concurrency: 1 },
+);
+
+logger.info(
+  "saga-worker",
+  "Order Saga background worker successfully registered and polling Redis",
+);

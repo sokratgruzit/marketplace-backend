@@ -4,6 +4,7 @@ import { orders, orderItems } from "./orders.schema";
 import { VALID_ORDER_STATUSES, OrderStatus } from "./orders.types";
 import { eventBus } from "../../shared/event-bus";
 import { logger } from "../../shared/logger";
+import { sagaService } from "../saga/saga.service";
 
 export interface CreateOrderItemInput {
   productId: string;
@@ -65,7 +66,19 @@ export class OrdersService {
         { orderId: newOrder.id, userId },
       );
 
-      await eventBus.publish("orders", "order.created", {
+      // await eventBus.publish("orders", "order.created", {
+      //   orderId: newOrder.id,
+      //   userId: newOrder.userId,
+      //   totalPrice: newOrder.totalPrice,
+      //   items: items.map((i) => ({
+      //     productId: i.productId,
+      //     vendorId: i.vendorId,
+      //     price: i.price,
+      //     quantity: i.quantity,
+      //   })),
+      // });
+
+      await sagaService.startOrderSaga({
         orderId: newOrder.id,
         userId: newOrder.userId,
         totalPrice: newOrder.totalPrice,
