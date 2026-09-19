@@ -1,0 +1,118 @@
+import { Request, Response } from "express";
+import { catalogService } from "./catalog.service";
+import { logger } from "../../shared/logger";
+
+export class CatalogController {
+  /**
+   * HTTP-обработчик создания категории (Только для роли 'admin')
+   */
+  async createCategory(req: Request, res: Response): Promise<any> {
+    try {
+      // 1. Проверяем роль пользователя, которую расшифровал наш Auth Middleware
+      const currentUser = req.user;
+
+      if (!currentUser || currentUser.role !== "admin") {
+        logger.warn(
+          "catalog-controller",
+          `Access denied for user ${currentUser?.id}: insufficient permissions`,
+        );
+        return res
+          .status(403)
+          .json({
+            error: "Access denied: Only administrators can manage categories",
+          });
+      }
+
+      const { name, parentId } = req.body;
+
+      // Валидация обязательных полей
+      if (!name) {
+        return res.status(400).json({ error: "Missing required field: name" });
+      }
+
+      // 2. Вызываем бизнес-логику из сервиса
+      const result = await catalogService.createCategory(
+        name,
+        parentId || null,
+      );
+      return res.status(201).json(result);
+    } catch (error: any) {
+      logger.error("catalog-controller", "Category creation failed", {
+        error: error.message,
+      });
+      return res.status(400).json({ error: error.message });
+    }
+  }
+
+  /**
+   * HTTP-обработчик получения списка всех категорий (Публичный)
+   */
+  async getAllCategories(req: Request, res: Response): Promise<any> {
+    try {
+      const result = await catalogService.getAllCategories();
+      return res.status(200).json(result);
+    } catch (error: any) {
+      logger.error("catalog-controller", "Failed to fetch categories", {
+        error: error.message,
+      });
+      return res.status(500).json({ error: "Internal server error" });
+    }
+  }
+
+  /**
+   * HTTP-обработчик создания товара (Только для роли 'vendor')
+   */
+  async createProduct(req: Request, res: Response): Promise<any> {
+    try {
+      const currentUser = req.user;
+
+      // 1. Защита по роли: пускаем только продавцов
+      if (!currentUser || currentUser.role !== 'vendor') {
+        logger.warn('catalog-controller', `Access denied for user ${currentUser?.id}: only vendors can create products`);
+        return res.status(403).json({ error: 'Access denied: Only vendors can manage products' });
+      }
+
+      const { title, price, categoryId, description, mainImage } = req.body;
+
+      // Базовая валидация данных
+      if (!title || price === undefined) {
+        return res.status(400).json({ error: 'Missing required fields: title, price' });
+      }
+
+      if (typeof price !== 'number' || price <= 0 || !Number.isInteger(price)) {
+        return res.status(400).json({ error: 'Invalid price: must be a positive integer (in cents/kopecks)' });
+      }
+
+      // 2. Вызываем сервис, передавая vendorId из JWT-токена
+      const result = await catalogService.createProduct(
+        currentUser.id,
+        title,
+        price,
+        categoryId || null,
+        description || null,
+        mainImage || null
+      );
+
+      return res.status(201).json(result);
+    } catch (error: any) {
+      logger.error('catalog-controller', 'Product creation failed', { error: error.message });
+      return res.status(400).json({ error: error.message });
+    }
+  }
+
+  /**
+   * HTTP-обработчик получения всех товаров (Публичный)
+   */
+  async getAllProducts(req: Request, res: Response): Promise<any> {
+    try {
+      const { categoryId } = req.query;
+      const result = await catalogService.getAllProducts(categoryId as string);
+      return res.status(200).json(result);
+    } catch (error: any) {
+      logger.error('catalog-controller', 'Failed to fetch products', { error: error.message });
+      return res.status(500).json({ error: 'Internal server error' });
+    }
+  }
+}
+
+export const catalogController = new CatalogController();

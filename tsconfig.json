@@ -1,0 +1,14 @@
+{
+  "compilerOptions": {
+    "target": "ES2022" /* Современный стандарт JS */,
+    "module": "ESNext" /* Поддержка современной модульной системы Node.js */,
+    "moduleResolution": "Bundler",
+    "rootDir": "./src" /* Где лежит исходный код */,
+    "outDir": "./dist" /* Куда компилируется готовый JS */,
+    "esModuleInterop": true /* Совместимость с CommonJS модулями */,
+    "forceConsistentCasingInFileNames": true /* Чувствительность к регистру в именах файлов */,
+    "strict": true /* Максимально строгая проверка типов */,
+    "skipLibCheck": true /* Пропускать проверку типов в node_modules для скорости */
+  },
+  "include": ["src/**/*"] /* Компилировать только файлы из папки src */
+}
