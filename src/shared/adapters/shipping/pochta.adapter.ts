@@ -107,9 +107,12 @@ export function generatePochtaRuUrl({
   const mailType = 27;
   const mailCtg = 3;
   const directCtg = 1;
+  const postmark = 60129542144;
+  const service = 59;
+  const backTo = fromIndex;
 
   // 6. Собираем идеальный URL
-  const url = `https://pochta.ru{mailType}&mailctg=${mailCtg}&directctg=${directCtg}&from=${fromIndex}&to=${toIndex}&weight=${totalWeight}&pack=${packId}&sumin=${totalPrice}&date=${dateStr}&time=${timeStr}`;
+  const url = `https://tariff.pochta.ru/v2/calculate/tariff?json&mailtype=${mailType}&mailctg=${mailCtg}&directctg=${directCtg}&weight=${totalWeight}&sumin=${totalPrice}&date=${dateStr}&time=${timeStr}&postmark=${postmark}&service=${service}&pack=${packId}&from=${fromIndex}&to=${toIndex}&return=${backTo}`;
 
   logger.info("saga-shipping", "Generated Russian Post tariff URL", {
     fromIndex,

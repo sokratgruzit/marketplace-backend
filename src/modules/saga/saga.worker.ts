@@ -5,9 +5,7 @@ import { redisConnection } from "../../config/redis";
 import { ORDER_SAGA_QUEUE_NAME } from "./saga.queue";
 import { sagaProcesses } from "./saga.schema";
 import { SagaStatus, OrderSagaStep, OrderSagaPayload } from "./saga.types";
-import { inventoryService } from "../inventory/inventory.service";
-import { billingService } from "../billing/billing.service";
-import { ordersService } from "../orders/orders.service";
+import { eventBus } from "../../shared/event-bus"; // Наша шина Redis для отправки команд модулям
 import { logger } from "../../shared/logger";
 import { inventories } from "../inventory/inventory.schema";
 import { generatePochtaRuUrl } from "../../shared/adapters/shipping/pochta.adapter"; // Наш готовый адаптер доставки
@@ -69,15 +67,21 @@ export const orderSagaWorker = new Worker<OrderSagaPayload>(
         );
 
         try {
-          // 1. Списание склада: Переводим временный резерв в физическое уменьшение stock
+          // ИЗОЛЯЦИЯ ДОМЕНОВ: Вместо прямых вызовов сервисов шлем асинхронные команды через Redis
+
+          // 1. Команда складу списать заблокированный товар намертво
           for (const item of payload.items) {
-            await inventoryService.confirmReservation(
-              item.productId,
-              item.quantity,
+            await eventBus.publish(
+              "saga",
+              "inventory.confirm_reservation_command",
+              {
+                productId: item.productId,
+                quantity: item.quantity,
+              },
             );
           }
 
-          // 2. Начисление холдов продавцам: Распределяем заблокированный кэш на балансы вендоров
+          // 2. Команда биллингу распределить заблокированный кэш на балансы вендоров
           const splits = payload.items.map((item) => ({
             vendorId: item.vendorId,
             amount: item.price * item.quantity,
@@ -85,12 +89,22 @@ export const orderSagaWorker = new Worker<OrderSagaPayload>(
 
           for (const split of splits) {
             if (split.vendorId && split.amount > 0) {
-              await billingService.holdVendorFunds(
-                split.vendorId,
-                split.amount,
+              await eventBus.publish(
+                "saga",
+                "billing.hold_vendor_funds_command",
+                {
+                  vendorId: split.vendorId,
+                  amount: split.amount,
+                },
               );
             }
           }
+
+          // 3. Команда модулю заказов перевести статус в 'paid'
+          await eventBus.publish("saga", "orders.update_status_command", {
+            orderId,
+            status: "paid",
+          });
 
           // 4. Закрываем Сагу в БД со статусом COMPLETED
           await db
@@ -151,7 +165,7 @@ export const orderSagaWorker = new Worker<OrderSagaPayload>(
       });
 
       try {
-        // ИСПРАВЛЕНИЕ: Переносим логику в одну атомарную транзакцию саги с жестким FOR UPDATE
+        // Локальная транзакция Саги для row-level локов таблицы склада
         await db.transaction(async (tx) => {
           for (const item of payload.items) {
             // 1. Селект с блокировкой строки напрямую
@@ -211,7 +225,11 @@ export const orderSagaWorker = new Worker<OrderSagaPayload>(
           })
           .where(eq(sagaProcesses.id, sagaId));
 
-        await ordersService.cancelOrder(orderId, "system_compensation");
+        // КОМЕНДА ИЗМЕНЕНИЯ СТАТУСА: Даем асинхронный приказ на отмену заказа через Redis шину
+        await eventBus.publish("saga", "orders.cancel_order_command", {
+          orderId,
+          reason: "system_compensation",
+        });
         return;
       }
 
@@ -284,22 +302,20 @@ export const orderSagaWorker = new Worker<OrderSagaPayload>(
           vendorId: item.vendorId,
           amount: item.price * item.quantity,
         }));
-
         // Финансовая точность: Прибавляем доставку к итоговой сумме счета в Биллинге
         const finalInvoiceAmount = payload.totalPrice + shippingCost;
-
-        const invoice = await billingService.createInvoice(
+        // ИЗОЛЯЦИЯ ДОМЕНОВ: Вместо прямого вызова сервиса шлем команду на создание счета в Redis
+        await eventBus.publish("saga", "billing.create_invoice_command", {
           orderId,
-          payload.userId,
-          finalInvoiceAmount, // Передали итоговую сумму с учетом копеек доставки Почты
+          userId: payload.userId,
+          amount: finalInvoiceAmount, // Передали итоговую сумму с учетом копеек доставки Почты
           splits,
-        );
-
+        });
         await db
           .update(sagaProcesses)
           .set({
             currentStep: OrderSagaStep.PAYMENT_PENDING,
-            payload: { ...payload, invoiceId: invoice.id, shippingCost }, // Зафиксировали косты доставки в контексте процесса
+            payload: { ...payload, shippingCost, finalInvoiceAmount }, // Зафиксировали косты доставки в контексте процесса
             updatedAt: new Date(),
           })
           .where(eq(sagaProcesses.id, sagaId));
@@ -308,7 +324,6 @@ export const orderSagaWorker = new Worker<OrderSagaPayload>(
           "Step 2 completed. Saga transition successfully set to PAYMENT_PENDING",
           {
             orderId,
-            invoiceId: invoice.id,
             finalInvoiceAmount,
           },
         );
@@ -327,13 +342,22 @@ export const orderSagaWorker = new Worker<OrderSagaPayload>(
             updatedAt: new Date(),
           })
           .where(eq(sagaProcesses.id, sagaId));
+        // КОМПЕНСАЦИОННЫЕ КОМАНДЫ ЧЕРЕЗ REDIS BUS: Асинхронно отдаем приказ складу снять бронь
         for (const item of payload.items) {
-          await inventoryService.releaseReservation(
-            item.productId,
-            item.quantity,
+          await eventBus.publish(
+            "saga",
+            "inventory.release_reservation_command",
+            {
+              productId: item.productId,
+              quantity: item.quantity,
+            },
           );
         }
-        await ordersService.cancelOrder(orderId, "system_compensation");
+        // Асинхронно отдаем приказ модулю заказов перевести статус в 'cancelled'
+        await eventBus.publish("saga", "orders.cancel_order_command", {
+          orderId,
+          reason: "system_compensation",
+        });
         return;
       }
     } catch (criticalError: any) {

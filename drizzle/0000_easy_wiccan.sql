@@ -132,8 +132,8 @@ CREATE TABLE "orders"."orders" (
 	"user_id" uuid NOT NULL,
 	"status" text DEFAULT 'pending' NOT NULL,
 	"total_price" integer NOT NULL,
-	"shipping_address" text NOT NULL,
-	"pickup_address" text NOT NULL,
+	"shipping_address" jsonb NOT NULL,
+	"pickup_address" jsonb NOT NULL,
 	"created_at" timestamp DEFAULT now() NOT NULL,
 	"updated_at" timestamp DEFAULT now() NOT NULL
 );

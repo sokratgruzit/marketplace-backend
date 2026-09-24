@@ -6,10 +6,8 @@ import {
   vendorBalances,
   vendorInvoiceSplits,
 } from "./billing.schema";
+import { eventBus } from "../../shared/event-bus"; // Наш новый асинхронный EventBus через Redis
 import { logger } from "../../shared/logger";
-import { sagaProcesses } from "../saga/saga.schema";
-import { orderSagaQueue } from "../saga/saga.queue";
-import { OrderSagaStep, OrderSagaPayload } from "../saga/saga.types";
 
 export interface InvoiceSplitInput {
   vendorId: string;
@@ -24,7 +22,7 @@ export class BillingService {
     orderId: string,
     userId: string,
     amount: number,
-    splits: InvoiceSplitInput[], // Добавили четвертый аргумент для изоляции данных
+    splits: InvoiceSplitInput[],
   ): Promise<any> {
     try {
       const newInvoice = await db.transaction(async (tx) => {
@@ -72,7 +70,7 @@ export class BillingService {
   }
 
   /**
-   * Process and simulate payment execution for an invoice
+   * Process and simulate payment execution for an invoice completely decoupled from Saga
    */
   async processInvoicePayment(
     invoiceId: string,
@@ -101,14 +99,14 @@ export class BillingService {
           );
         }
 
-        // 1. Update invoice status
+        // 1. Обновляем статус инвойса на paid
         const [updatedInvoice] = await tx
           .update(invoices)
           .set({ status: "paid", updatedAt: new Date() })
           .where(eq(invoices.id, invoiceId))
           .returning();
 
-        // 2. Audit the ledger movement into transactions table
+        // 2. Аудит финансового движения в таблицу транзакций
         await tx.insert(transactions).values({
           invoiceId: invoice.id,
           type: "charge",
@@ -121,49 +119,22 @@ export class BillingService {
         return updatedInvoice;
       });
 
-      logger.info("billing-service", "Invoice processed and paid", {
+      logger.info(
+        "billing-service",
+        "Invoice processed and paid successfully",
+        {
+          invoiceId: result.id,
+          orderId: result.orderId,
+        },
+      );
+
+      // АСИНХРОННЫЙ ХАЙВЕЙ: Мгновенно отправляем событие об оплате в Redis шину. База свободна!
+      await eventBus.publish("billing", "billing.invoice_paid", {
         invoiceId: result.id,
         orderId: result.orderId,
+        userId: result.userId,
+        amount: result.amount,
       });
-
-      // =======================================================================
-      // ВНЕДРЕНИЕ САГИ: Передаем управление воркеру для финализации заказа
-      // =======================================================================
-      const [associatedSaga] = await db
-        .select()
-        .from(sagaProcesses)
-        .where(eq(sagaProcesses.orderId, result.orderId))
-        .limit(1);
-
-      if (associatedSaga) {
-        // Приводим payload типа unknown к строгому интерфейсу для BullMQ
-        const sagaPayload = associatedSaga.payload as OrderSagaPayload;
-
-        // Двигаем шаг саги в ожидание обработки платежа воркером
-        await db
-          .update(sagaProcesses)
-          .set({
-            currentStep: OrderSagaStep.PAYMENT_PENDING,
-            updatedAt: new Date(),
-          })
-          .where(eq(sagaProcesses.id, associatedSaga.id));
-
-        // Мгновенно будим воркер BullMQ через Redis для начисления денег и списания склада
-        await orderSagaQueue.add(
-          `order-payment-confirmation-${result.orderId}`,
-          sagaPayload,
-          { jobId: associatedSaga.id },
-        );
-
-        logger.info(
-          "billing-service",
-          "Saga execution context successfully advanced to payment processing",
-          {
-            orderId: result.orderId,
-            sagaId: associatedSaga.id,
-          },
-        );
-      }
 
       return result;
     } catch (error: any) {
@@ -182,14 +153,12 @@ export class BillingService {
   async holdVendorFunds(vendorId: string, amount: number): Promise<void> {
     try {
       await db.transaction(async (tx) => {
-        // 1. Получаем массив результатов без деструктуризации []
         const rows = await tx
           .select()
           .from(vendorBalances)
           .where(eq(vendorBalances.vendorId, vendorId))
           .limit(1);
 
-        // 2. Жесткая проверка: если массив пустой — делаем INSERT
         if (rows.length === 0) {
           await tx
             .insert(vendorBalances)
@@ -200,7 +169,6 @@ export class BillingService {
             })
             .returning();
         } else {
-          // Если запись есть — берем первый элемент и обновляем его
           const wallet = rows[0];
           await tx
             .update(vendorBalances)
@@ -365,7 +333,6 @@ export class BillingService {
           .where(eq(vendorBalances.vendorId, vendorId))
           .returning();
 
-        // Audit the withdrawal log entry
         await tx.insert(transactions).values({
           type: "payout",
           amount: amount,

@@ -12,7 +12,7 @@ export class UsersService {
   private readonly jwtSecret = process.env.JWT_SECRET || "fallback_secret";
 
   /**
-   * Регистрация нового пользователя
+   * Регистрация нового пользователя с гарантированной генерацией уникального слага
    */
   async register(
     email: string,
@@ -26,6 +26,7 @@ export class UsersService {
       .from(users)
       .where(eq(users.email, email))
       .limit(1);
+
     if (existingUser) {
       logger.warn(
         "users-service",
@@ -38,31 +39,31 @@ export class UsersService {
     const saltRounds = 10;
     const passwordHash = await bcrypt.hash(passwordPlain, saltRounds);
 
-    // 1. ЦИКЛ ПРОВЕРКИ УНИКАЛЬНОСТИ СЛАГА НА ДИСКЕ
+    // 3. ЦИКЛ ПРОВЕРКИ УНИКАЛЬНОСТИ СЛАГА НА ДИСКЕ
     const baseSlug = slugify(name);
     let finalSlug = baseSlug;
     let counter = 1;
     let isSlugUnique = false;
 
     while (!isSlugUnique) {
-      // Ищем, есть ли уже пользователь с таким слагом
+      // ИСПРАВЛЕНИЕ: Проверяем уникальность строго по колонке users.slug, а не по токену сброса!
       const [existingUserWithSlug] = await db
         .select()
         .from(users)
-        .where(eq(users.passwordResetToken, finalSlug)) // Здесь используешь поле users.slug из твоей схемы
+        .where(eq(users.slug, finalSlug))
         .limit(1);
 
       if (!existingUserWithSlug) {
         // Если никого не нашли — слаг свободен! Выходим из цикла
         isSlugUnique = true;
       } else {
-        // Если слаг занят, прибавляем дефис и цифру (например: ivan-obuvshik-1)
+        // Если слаг занят, прибавляем дефис и счетчик (например: master-lohundra-1)
         finalSlug = `${baseSlug}-${counter}`;
         counter++;
       }
     }
 
-    // 3. Сохраняем в Supabase
+    // 4. Сохраняем пользователя в PostgreSQL Supabase
     const [newUser] = await db
       .insert(users)
       .values({
@@ -70,29 +71,30 @@ export class UsersService {
         passwordHash,
         name,
         role,
-        slug: finalSlug,
+        slug: finalSlug, // Передаем гарантированно уникальный слаг
       })
       .returning();
 
     logger.info(
       "users-service",
-      `User successfully registered with ID: ${newUser.id}`,
+      `User successfully registered with unique slug [${newUser.slug}] and ID: ${newUser.id}`,
     );
 
-    // 4. Публикуем интеграционное событие в EventBus (для будущих писем, пушей и т.д.)
+    // 5. Публикуем интеграционное событие в асинхронную шину Redis
     await eventBus.publish("users", "user.registered", {
       userId: newUser.id,
       email: newUser.email,
       name: newUser.name,
       role: newUser.role,
+      slug: newUser.slug,
     });
 
-    // Возвращаем данные без хэша пароля для безопасности
     return {
       id: newUser.id,
       email: newUser.email,
       name: newUser.name,
       role: newUser.role,
+      slug: newUser.slug,
     };
   }
 

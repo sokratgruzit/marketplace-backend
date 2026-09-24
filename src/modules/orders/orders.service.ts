@@ -4,7 +4,6 @@ import { orders, orderItems } from "./orders.schema";
 import { VALID_ORDER_STATUSES, OrderStatus } from "./orders.types";
 import { eventBus } from "../../shared/event-bus";
 import { logger } from "../../shared/logger";
-import { sagaService } from "../saga/saga.service";
 import { IStructuredAddress } from "../saga/saga.types"; // Легальный импорт типа из Саги
 
 export interface CreateOrderItemInput {
@@ -12,7 +11,6 @@ export interface CreateOrderItemInput {
   vendorId: string;
   price: number; // in cents
   quantity: number;
-  // Добавили физические параметры во входящий интерфейс состава заказа
   weight: number;
   length: number;
   width: number;
@@ -22,13 +20,13 @@ export interface CreateOrderItemInput {
 
 export class OrdersService {
   /**
-   * Place a new order
+   * Place a new order and trigger checkout via fast-track Redis EventBus
    */
   async createOrder(
     userId: string,
     items: CreateOrderItemInput[],
-    shippingAddress: IStructuredAddress, // Изменили тип со string на IStructuredAddress
-    pickupAddress: IStructuredAddress, // Изменили тип со string на IStructuredAddress
+    shippingAddress: IStructuredAddress,
+    pickupAddress: IStructuredAddress,
   ): Promise<any> {
     if (!items || items.length === 0) {
       throw new Error("Cannot create an order with an empty items list");
@@ -47,7 +45,7 @@ export class OrdersService {
             userId,
             totalPrice,
             status: OrderStatus.PENDING,
-            shippingAddress: shippingAddress as any, // Приведение к any для корректного сохранения jsonb в схему
+            shippingAddress: shippingAddress as any,
             pickupAddress: pickupAddress as any,
           })
           .returning();
@@ -77,8 +75,8 @@ export class OrdersService {
         { orderId: newOrder.id, userId },
       );
 
-      // Синхронный вызов саги — типы теперь сходятся один в один
-      await sagaService.startOrderSaga({
+      // ЧИСТЫЙ ПРОДАКШЕН-СТАНДАРТ: Публикуем событие в Redis шину. База свободна!
+      await eventBus.publish("orders", "order.created", {
         orderId: newOrder.id,
         userId: newOrder.userId,
         totalPrice: newOrder.totalPrice,
@@ -89,7 +87,6 @@ export class OrdersService {
           vendorId: i.vendorId,
           price: i.price,
           quantity: i.quantity,
-          // Прокидываем физические параметры в payload Саги
           weight: i.weight,
           length: i.length,
           width: i.width,
@@ -184,6 +181,7 @@ export class OrdersService {
         status,
       });
 
+      // Переводим изменение статуса на рельсы Redis
       await eventBus.publish("orders", "order.status_updated", {
         orderId: updatedOrder.id,
         userId: updatedOrder.userId,
@@ -244,6 +242,7 @@ export class OrdersService {
         .from(orderItems)
         .where(eq(orderItems.orderId, orderId));
 
+      // Переводим отмену заказа на рельсы Redis шины
       await eventBus.publish("orders", "order.cancelled", {
         orderId: cancelledOrder.id,
         userId: cancelledOrder.userId,
