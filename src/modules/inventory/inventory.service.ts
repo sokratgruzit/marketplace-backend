@@ -1,7 +1,7 @@
 import { eq } from "drizzle-orm";
 import { db } from "../../config/database";
 import { inventories } from "./inventory.schema";
-// import { eventBus } from "../../shared/event-bus";
+import { eventBus } from "../../shared/event-bus"; // Imported our high-performance Redis EventBus
 import { logger } from "../../shared/logger";
 
 export class InventoryService {
@@ -45,6 +45,7 @@ export class InventoryService {
 
   /**
    * Add physical stock to a product (Vendor fulfillment)
+   * Автоматически создает запись на складе, если это первое пополнение товара!
    */
   async addStock(productId: string, amount: number): Promise<any> {
     if (amount <= 0) {
@@ -53,19 +54,33 @@ export class InventoryService {
 
     try {
       const updatedStock = await db.transaction(async (tx) => {
-        const [stockRecord] = await tx
+        let [stockRecord] = await tx
           .select()
           .from(inventories)
           .where(eq(inventories.productId, productId))
           .for("update") // Pessimistic lock
           .limit(1);
 
+        // ИСПРАВЛЕНИЕ: Если записи на складе еще нет — атомарно создаем её со стартовым нулем
         if (!stockRecord) {
-          throw new Error(
-            `Inventory record not found for product ID: ${productId}`,
+          logger.info(
+            "inventory-service",
+            "First-time stock expansion detected. Initializing row...",
+            { productId },
           );
+          const [newRow] = await tx
+            .insert(inventories)
+            .values({
+              productId,
+              stock: 0,
+              reserved: 0,
+            })
+            .returning();
+
+          stockRecord = newRow;
         }
 
+        // Теперь безопасно обновляем остатки на складе
         const [updated] = await tx
           .update(inventories)
           .set({
@@ -84,10 +99,11 @@ export class InventoryService {
         { productId, addedAmount: amount },
       );
 
-      // await eventBus.publish("inventory", "inventory.stock_updated", {
-      //   productId: updatedStock.productId,
-      //   availableStock: updatedStock.stock - updatedStock.reserved,
-      // });
+      // Отправляем изменения в Redis шину
+      await eventBus.publish("inventory", "inventory.stock_updated", {
+        productId: updatedStock.productId,
+        availableStock: updatedStock.stock - updatedStock.reserved,
+      });
 
       return updatedStock;
     } catch (error: any) {
@@ -151,10 +167,11 @@ export class InventoryService {
         { productId, exactAmount },
       );
 
-      // await eventBus.publish("inventory", "inventory.stock_updated", {
-      //   productId: updatedStock.productId,
-      //   availableStock: updatedStock.stock - updatedStock.reserved,
-      // });
+      // ASYNCHRONOUS HIGHWAY: Fire absolute stock updates instantly to Redis
+      await eventBus.publish("inventory", "inventory.stock_updated", {
+        productId: updatedStock.productId,
+        availableStock: updatedStock.stock - updatedStock.reserved,
+      });
 
       return updatedStock;
     } catch (error: any) {
@@ -198,7 +215,7 @@ export class InventoryService {
     }
 
     try {
-      await db.transaction(async (tx) => {
+      const updatedStock = await db.transaction(async (tx) => {
         const [stockRecord] = await tx
           .select()
           .from(inventories)
@@ -219,18 +236,27 @@ export class InventoryService {
           );
         }
 
-        await tx
+        const [updated] = await tx
           .update(inventories)
           .set({
             reserved: stockRecord.reserved + quantity,
             updatedAt: new Date(),
           })
-          .where(eq(inventories.productId, productId));
+          .where(eq(inventories.productId, productId))
+          .returning();
+
+        return updated;
       });
 
       logger.info("inventory-service", "Product stock successfully reserved", {
         productId,
         quantity,
+      });
+
+      // Notify external modules that available stock changed
+      await eventBus.publish("inventory", "inventory.stock_updated", {
+        productId: updatedStock.productId,
+        availableStock: updatedStock.stock - updatedStock.reserved,
       });
     } catch (error: any) {
       logger.error("inventory-service", "Stock reservation operation failed", {
@@ -279,10 +305,11 @@ export class InventoryService {
         { productId, quantity },
       );
 
-      // await eventBus.publish("inventory", "inventory.stock_updated", {
-      //   productId: updatedStock.productId,
-      //   availableStock: updatedStock.stock - updatedStock.reserved,
-      // });
+      // Notify external modules that absolute stock changed
+      await eventBus.publish("inventory", "inventory.stock_updated", {
+        productId: updatedStock.productId,
+        availableStock: updatedStock.stock - updatedStock.reserved,
+      });
     } catch (error: any) {
       logger.error(
         "inventory-service",
@@ -330,10 +357,11 @@ export class InventoryService {
         { productId, quantity },
       );
 
-      // await eventBus.publish("inventory", "inventory.stock_updated", {
-      //   productId: updatedStock.productId,
-      //   availableStock: updatedStock.stock - updatedStock.reserved,
-      // });
+      // Notify external modules that reservation pool cleared up
+      await eventBus.publish("inventory", "inventory.stock_updated", {
+        productId: updatedStock.productId,
+        availableStock: updatedStock.stock - updatedStock.reserved,
+      });
     } catch (error: any) {
       logger.error(
         "inventory-service",
@@ -344,5 +372,4 @@ export class InventoryService {
     }
   }
 }
-
 export const inventoryService = new InventoryService();

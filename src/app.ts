@@ -13,21 +13,20 @@ import { billingRouter } from "./modules/billing/billing.router";
 import { notificationsRouter } from "./modules/notifications/notifications.router";
 
 import { initCartEvents } from "./modules/cart/cart.events";
-import { initInventoryEvents } from "./modules/inventory/inventory.events";
-import { initBillingEvents } from "./modules/billing/billing.events";
 import { initNotificationsEvents } from "./modules/notifications/notifications.events";
-// import { initOrdersEvents } from "./modules/orders/orders.events";
+import { initGlobalEventHandlers } from "./shared/event-handlers"; // Наш глобальный асинхронный координатор Redis
 
 const app = express();
 const PORT = process.env.PORT || 3000;
 
 app.use(express.json());
 
+// 1. Инициализация независимых фоновых слушателей (Sink Domains)
 initCartEvents();
-initInventoryEvents();
-initBillingEvents();
 initNotificationsEvents();
-// initOrdersEvents();
+
+// 2. Инициализация центрального асинхронного координатора Саги и системных команд модулей через Redis
+initGlobalEventHandlers();
 
 app.use("/api/users", usersRouter);
 app.use("/api/catalog", catalogRouter);
@@ -37,7 +36,7 @@ app.use("/api/inventory", inventoryRouter);
 app.use("/api/billing", billingRouter);
 app.use("/api/notifications", notificationsRouter);
 
-// 1. Стандартный Health Check
+// 1. Стандартный Health Check [ROUTE 25]
 app.get("/health", (req: Request, res: Response) => {
   res.json({
     status: "OK",
@@ -46,7 +45,7 @@ app.get("/health", (req: Request, res: Response) => {
   });
 });
 
-// 2. Выделенный роут для ручного запуска миграций через HTTP
+// 2. Выделенный роут для ручного запуска миграций через HTTP [ROUTE 26]
 app.post(
   "/admin/migrate",
   async (req: Request, res: Response): Promise<any> => {

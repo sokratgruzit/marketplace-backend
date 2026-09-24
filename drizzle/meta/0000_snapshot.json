@@ -1,5 +1,5 @@
 {
-  "id": "a4ef2680-5a0a-465a-8956-038cf206d5ac",
+  "id": "17f3c3fb-4b3f-446b-bf69-d0bb19c7e7c6",
   "prevId": "00000000-0000-0000-0000-000000000000",
   "version": "7",
   "dialect": "postgresql",
@@ -773,13 +773,13 @@
         },
         "shipping_address": {
           "name": "shipping_address",
-          "type": "text",
+          "type": "jsonb",
           "primaryKey": false,
           "notNull": true
         },
         "pickup_address": {
           "name": "pickup_address",
-          "type": "text",
+          "type": "jsonb",
           "primaryKey": false,
           "notNull": true
         },
