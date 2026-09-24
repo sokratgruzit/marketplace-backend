@@ -5,12 +5,19 @@ import { VALID_ORDER_STATUSES, OrderStatus } from "./orders.types";
 import { eventBus } from "../../shared/event-bus";
 import { logger } from "../../shared/logger";
 import { sagaService } from "../saga/saga.service";
+import { IStructuredAddress } from "../saga/saga.types"; // Легальный импорт типа из Саги
 
 export interface CreateOrderItemInput {
   productId: string;
   vendorId: string;
   price: number; // in cents
   quantity: number;
+  // Добавили физические параметры во входящий интерфейс состава заказа
+  weight: number;
+  length: number;
+  width: number;
+  height: number;
+  isFragile: boolean;
 }
 
 export class OrdersService {
@@ -20,6 +27,8 @@ export class OrdersService {
   async createOrder(
     userId: string,
     items: CreateOrderItemInput[],
+    shippingAddress: IStructuredAddress, // Изменили тип со string на IStructuredAddress
+    pickupAddress: IStructuredAddress, // Изменили тип со string на IStructuredAddress
   ): Promise<any> {
     if (!items || items.length === 0) {
       throw new Error("Cannot create an order with an empty items list");
@@ -38,6 +47,8 @@ export class OrdersService {
             userId,
             totalPrice,
             status: OrderStatus.PENDING,
+            shippingAddress: shippingAddress as any, // Приведение к any для корректного сохранения jsonb в схему
+            pickupAddress: pickupAddress as any,
           })
           .returning();
 
@@ -66,27 +77,24 @@ export class OrdersService {
         { orderId: newOrder.id, userId },
       );
 
-      // await eventBus.publish("orders", "order.created", {
-      //   orderId: newOrder.id,
-      //   userId: newOrder.userId,
-      //   totalPrice: newOrder.totalPrice,
-      //   items: items.map((i) => ({
-      //     productId: i.productId,
-      //     vendorId: i.vendorId,
-      //     price: i.price,
-      //     quantity: i.quantity,
-      //   })),
-      // });
-
+      // Синхронный вызов саги — типы теперь сходятся один в один
       await sagaService.startOrderSaga({
         orderId: newOrder.id,
         userId: newOrder.userId,
         totalPrice: newOrder.totalPrice,
+        shippingAddress,
+        pickupAddress,
         items: items.map((i) => ({
           productId: i.productId,
           vendorId: i.vendorId,
           price: i.price,
           quantity: i.quantity,
+          // Прокидываем физические параметры в payload Саги
+          weight: i.weight,
+          length: i.length,
+          width: i.width,
+          height: i.height,
+          isFragile: i.isFragile,
         })),
       });
 
@@ -154,7 +162,6 @@ export class OrdersService {
    * Update order status and emit status change event
    */
   async updateStatus(orderId: string, status: string): Promise<any> {
-    // Fail fast if an invalid status parameter is passed to the service layer
     if (!VALID_ORDER_STATUSES.includes(status)) {
       throw new Error(
         `Invalid status conversion target: '${status}'. Allowed values are: ${VALID_ORDER_STATUSES.join(", ")}`,
@@ -199,7 +206,6 @@ export class OrdersService {
    */
   async cancelOrder(orderId: string, userId: string): Promise<any> {
     try {
-      // ИСПРАВЛЕНИЕ: Если отмену запросила система, выбираем заказ только по orderId без фильтра по userId
       const queryCondition =
         userId === "system_compensation"
           ? eq(orders.id, orderId)
@@ -230,14 +236,9 @@ export class OrdersService {
       logger.info(
         "orders-service",
         "Order status successfully updated to cancelled pool",
-        {
-          orderId,
-          userId,
-        },
+        { orderId, userId },
       );
 
-      // Передаем полные метаданные товаров, чтобы биллинг/инвентарь знали, что именно мы откатываем
-      // Для этого поднимем позиции заказа из базы данных перед публикацией
       const itemsRecords = await db
         .select()
         .from(orderItems)

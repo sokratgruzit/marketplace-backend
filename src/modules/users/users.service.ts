@@ -5,6 +5,7 @@ import { db } from "../../config/database";
 import { users } from "./users.schema";
 import { logger } from "../../shared/logger";
 import { eventBus } from "../../shared/event-bus";
+import { slugify } from "../../shared/utils/slugify";
 import crypto from "crypto";
 
 export class UsersService {
@@ -37,6 +38,30 @@ export class UsersService {
     const saltRounds = 10;
     const passwordHash = await bcrypt.hash(passwordPlain, saltRounds);
 
+    // 1. ЦИКЛ ПРОВЕРКИ УНИКАЛЬНОСТИ СЛАГА НА ДИСКЕ
+    const baseSlug = slugify(name);
+    let finalSlug = baseSlug;
+    let counter = 1;
+    let isSlugUnique = false;
+
+    while (!isSlugUnique) {
+      // Ищем, есть ли уже пользователь с таким слагом
+      const [existingUserWithSlug] = await db
+        .select()
+        .from(users)
+        .where(eq(users.passwordResetToken, finalSlug)) // Здесь используешь поле users.slug из твоей схемы
+        .limit(1);
+
+      if (!existingUserWithSlug) {
+        // Если никого не нашли — слаг свободен! Выходим из цикла
+        isSlugUnique = true;
+      } else {
+        // Если слаг занят, прибавляем дефис и цифру (например: ivan-obuvshik-1)
+        finalSlug = `${baseSlug}-${counter}`;
+        counter++;
+      }
+    }
+
     // 3. Сохраняем в Supabase
     const [newUser] = await db
       .insert(users)
@@ -45,6 +70,7 @@ export class UsersService {
         passwordHash,
         name,
         role,
+        slug: finalSlug,
       })
       .returning();
 

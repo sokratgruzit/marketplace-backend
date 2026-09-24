@@ -1,6 +1,6 @@
-import { Request, Response } from 'express';
-import { ordersService } from './orders.service';
-import { logger } from '../../shared/logger';
+import { Request, Response } from "express";
+import { ordersService } from "./orders.service";
+import { logger } from "../../shared/logger";
 
 export class OrdersController {
   /**
@@ -8,31 +8,53 @@ export class OrdersController {
    */
   async create(req: Request, res: Response): Promise<any> {
     const userId = req.user?.id;
-    const { items } = req.body;
+    const { items, shippingAddress, pickupAddress } = req.body;
 
     if (!userId) {
-      logger.warn('orders-controller', 'Order creation attempt blocked: Unauthorized user context missing');
-      return res.status(401).json({ error: 'Unauthorized: User contextual data missing' });
+      logger.warn(
+        "orders-controller",
+        "Order creation attempt blocked: Unauthorized user context missing",
+      );
+      return res
+        .status(401)
+        .json({ error: "Unauthorized: User contextual data missing" });
     }
 
     if (!items || !Array.isArray(items) || items.length === 0) {
-      logger.warn('orders-controller', 'Invalid order items array provided in request payload', { userId });
-      return res.status(400).json({ error: 'Bad Request: "items" must be a non-empty array' });
+      logger.warn(
+        "orders-controller",
+        "Invalid order items array provided in request payload",
+        { userId },
+      );
+      return res
+        .status(400)
+        .json({ error: 'Bad Request: "items" must be a non-empty array' });
     }
 
     try {
-      const newOrder = await ordersService.createOrder(userId, items);
+      const newOrder = await ordersService.createOrder(
+        userId,
+        items,
+        shippingAddress,
+        pickupAddress,
+      );
       return res.status(201).json({
         success: true,
-        message: 'Order created successfully',
+        message: "Order created successfully",
         data: newOrder,
       });
     } catch (error: any) {
-      logger.error('orders-controller', 'Exception caught during order process execution', { 
-        error: error.message, 
-        userId 
-      });
-      return res.status(500).json({ error: 'Internal Server Error', details: error.message });
+      logger.error(
+        "orders-controller",
+        "Exception caught during order process execution",
+        {
+          error: error.message,
+          userId,
+        },
+      );
+      return res
+        .status(500)
+        .json({ error: "Internal Server Error", details: error.message });
     }
   }
 
@@ -43,15 +65,23 @@ export class OrdersController {
     const userId = req.user?.id;
 
     if (!userId) {
-      return res.status(401).json({ error: 'Unauthorized: User contextual data missing' });
+      return res
+        .status(401)
+        .json({ error: "Unauthorized: User contextual data missing" });
     }
 
     try {
       const userOrders = await ordersService.getUserOrders(userId);
       return res.json({ success: true, data: userOrders });
     } catch (error: any) {
-      logger.error('orders-controller', 'Exception caught while retrieving user orders', { error: error.message, userId });
-      return res.status(500).json({ error: 'Internal Server Error', details: error.message });
+      logger.error(
+        "orders-controller",
+        "Exception caught while retrieving user orders",
+        { error: error.message, userId },
+      );
+      return res
+        .status(500)
+        .json({ error: "Internal Server Error", details: error.message });
     }
   }
 
@@ -63,18 +93,28 @@ export class OrdersController {
     const orderId = req.params.id as string;
 
     if (!userId) {
-      return res.status(401).json({ error: 'Unauthorized: User contextual data missing' });
+      return res
+        .status(401)
+        .json({ error: "Unauthorized: User contextual data missing" });
     }
 
     try {
       const order = await ordersService.getOrderById(orderId, userId);
       if (!order) {
-        return res.status(404).json({ error: 'Not Found: Order not found or access denied' });
+        return res
+          .status(404)
+          .json({ error: "Not Found: Order not found or access denied" });
       }
       return res.json({ success: true, data: order });
     } catch (error: any) {
-      logger.error('orders-controller', 'Exception caught while retrieving order details', { error: error.message, orderId, userId });
-      return res.status(500).json({ error: 'Internal Server Error', details: error.message });
+      logger.error(
+        "orders-controller",
+        "Exception caught while retrieving order details",
+        { error: error.message, orderId, userId },
+      );
+      return res
+        .status(500)
+        .json({ error: "Internal Server Error", details: error.message });
     }
   }
 
@@ -86,19 +126,27 @@ export class OrdersController {
     const { status } = req.body;
 
     if (!status) {
-      return res.status(400).json({ error: 'Bad Request: "status" field is required' });
+      return res
+        .status(400)
+        .json({ error: 'Bad Request: "status" field is required' });
     }
 
     try {
       const updatedOrder = await ordersService.updateStatus(orderId, status);
       return res.json({
         success: true,
-        message: 'Order status updated successfully',
+        message: "Order status updated successfully",
         data: updatedOrder,
       });
     } catch (error: any) {
-      logger.error('orders-controller', 'Exception caught during order status modification', { error: error.message, orderId });
-      return res.status(500).json({ error: 'Internal Server Error', details: error.message });
+      logger.error(
+        "orders-controller",
+        "Exception caught during order status modification",
+        { error: error.message, orderId },
+      );
+      return res
+        .status(500)
+        .json({ error: "Internal Server Error", details: error.message });
     }
   }
 
@@ -110,32 +158,43 @@ export class OrdersController {
     const orderId = req.params.id as string;
 
     if (!userId) {
-      return res.status(401).json({ error: 'Unauthorized: User contextual data missing' });
+      return res
+        .status(401)
+        .json({ error: "Unauthorized: User contextual data missing" });
     }
 
     try {
       const cancelledOrder = await ordersService.cancelOrder(orderId, userId);
       return res.json({
         success: true,
-        message: 'Order cancelled successfully',
+        message: "Order cancelled successfully",
         data: cancelledOrder,
       });
     } catch (error: any) {
-      logger.error('orders-controller', 'Exception caught during customer order cancellation', { 
-        error: error.message, 
-        orderId, 
-        userId 
-      });
+      logger.error(
+        "orders-controller",
+        "Exception caught during customer order cancellation",
+        {
+          error: error.message,
+          orderId,
+          userId,
+        },
+      );
 
       // Distinguish client business logic validation failures from database crashes
-      if (error.message.includes('not found') || error.message.includes('access denied')) {
+      if (
+        error.message.includes("not found") ||
+        error.message.includes("access denied")
+      ) {
         return res.status(404).json({ error: error.message });
       }
-      if (error.message.includes('Cannot cancel')) {
+      if (error.message.includes("Cannot cancel")) {
         return res.status(400).json({ error: error.message });
       }
 
-      return res.status(500).json({ error: 'Internal Server Error', details: error.message });
+      return res
+        .status(500)
+        .json({ error: "Internal Server Error", details: error.message });
     }
   }
 }

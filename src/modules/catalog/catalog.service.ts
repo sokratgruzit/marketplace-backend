@@ -1,14 +1,19 @@
-import { eq, isNull } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import { db } from "../../config/database";
 import { categories, products } from "./catalog.schema";
 import { logger } from "../../shared/logger";
 import { eventBus } from "../../shared/event-bus";
+import { slugify } from "../../shared/utils/slugify"; // <-- Наш чистый импорт из утилит
 
 export class CatalogService {
   /**
    * Создание новой динамической категории (Доступно только Admin)
    */
-  async createCategory(name: string, parentId: string | null = null) {
+  async createCategory(
+    name: string,
+    parentId: string | null = null,
+    description: string | null = null, // <-- Добавляем описание аргументом
+  ) {
     // 1. Проверяем, существует ли уже категория с таким именем
     const [existingCategory] = await db
       .select()
@@ -41,15 +46,41 @@ export class CatalogService {
       }
     }
 
-    // 3. Сохраняем в базу данных Supabase
+    // 3. ГЕНЕРАЦИЯ И ЦИКЛ УНИКАЛЬНОСТИ СЛАГА КАТЕГОРИИ
+    const baseSlug = slugify(name);
+    let finalSlug = baseSlug;
+    let counter = 1;
+    let isSlugUnique = false;
+
+    while (!isSlugUnique) {
+      const [existingCategoryWithSlug] = await db
+        .select()
+        .from(categories)
+        .where(eq(categories.slug, finalSlug))
+        .limit(1);
+
+      if (!existingCategoryWithSlug) {
+        isSlugUnique = true;
+      } else {
+        finalSlug = `${baseSlug}-${counter}`;
+        counter++;
+      }
+    }
+
+    // 4. Сохраняем в базу данных Supabase с описанием и уникальным слагом
     const [newCategory] = await db
       .insert(categories)
-      .values({ name, parentId })
+      .values({
+        name,
+        parentId,
+        slug: finalSlug, // <-- Сохраняем сгенерированный слаг
+        description, // <-- Сохраняем описание
+      })
       .returning();
 
     logger.info(
       "catalog-service",
-      `Category '${name}' successfully created with ID: ${newCategory.id}`,
+      `Category '${name}' successfully created with ID: ${newCategory.id} and Slug: ${newCategory.slug}`,
     );
     return newCategory;
   }
@@ -71,8 +102,34 @@ export class CatalogService {
     categoryId: string | null = null,
     description: string | null = null,
     mainImage: string | null = null,
+    // ДОБАВЛЯЕМ ОБЯЗАТЕЛЬНЫЕ ГАБАРИТЫ ТОВАРА
+    weight: number = 0,
+    length: number = 0,
+    width: number = 0,
+    height: number = 0,
   ) {
-    // 1. Сохраняем товар в базу данных Supabase в схему 'catalog'
+    // 1. ГЕНЕРАЦИЯ И ЦИКЛ УНИКАЛЬНОСТИ СЛАГА ТОВАРА
+    const baseSlug = slugify(title);
+    let finalSlug = baseSlug;
+    let counter = 1;
+    let isSlugUnique = false;
+
+    while (!isSlugUnique) {
+      const [existingProductWithSlug] = await db
+        .select()
+        .from(products)
+        .where(eq(products.slug, finalSlug))
+        .limit(1);
+
+      if (!existingProductWithSlug) {
+        isSlugUnique = true;
+      } else {
+        finalSlug = `${baseSlug}-${counter}`;
+        counter++;
+      }
+    }
+
+    // 2. Сохраняем товар в базу данных Supabase в схему 'catalog'
     const [newProduct] = await db
       .insert(products)
       .values({
@@ -82,15 +139,20 @@ export class CatalogService {
         categoryId,
         description,
         mainImage,
+        slug: finalSlug, // <-- Сохраняем сгенерированный слаг товара
+        weight, // <-- Физические параметры для Яндекса
+        length,
+        width,
+        height,
       })
       .returning();
 
     logger.info(
       "catalog-service",
-      `Product '${title}' successfully created by vendor ${vendorId} with ID: ${newProduct.id}`,
+      `Product '${title}' successfully created by vendor ${vendorId} with ID: ${newProduct.id} and Slug: ${newProduct.slug}`,
     );
 
-    // 2. Публикуем интеграционное событие в EventBus (для автоматического создания ячейки остатков на складе)
+    // 3. Публикуем интеграционное событие в EventBus (для автоматического создания ячейки остатков на складе)
     await eventBus.publish("catalog", "catalog.product_created", {
       productId: newProduct.id,
       vendorId: newProduct.vendorId,

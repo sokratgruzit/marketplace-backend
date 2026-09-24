@@ -9,6 +9,8 @@ export const orders = ordersSchema.table("orders", {
   userId: uuid("user_id").notNull(), // Плоская связь с модулем users
   status: text("status").default("pending").notNull(), // 'pending', 'paid', 'confirmed', 'shipped', 'delivered', 'cancelled'
   totalPrice: integer("total_price").notNull(), // Сумма всего заказа в центах
+  shippingAddress: text("shipping_address").notNull(),
+  pickupAddress: text("pickup_address").notNull(),
   createdAt: timestamp("created_at").defaultNow().notNull(),
   updatedAt: timestamp("updated_at").defaultNow().notNull(),
 });

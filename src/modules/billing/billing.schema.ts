@@ -48,6 +48,7 @@ export const vendorBalances = billingSchema.table("vendor_balances", {
   vendorId: uuid("vendor_id").unique().notNull(), // Плоская связь с модулем users (role: vendor)
   balance: integer("balance").default(0).notNull(), // Доступные к выводу средства в центах
   heldBalance: integer("held_balance").default(0).notNull(), // Замороженные средства (пока заказ в пути)
+  commissionRate: integer('commission_rate').default(1500).notNull(), 
   createdAt: timestamp("created_at").defaultNow().notNull(),
   updatedAt: timestamp("updated_at").defaultNow().notNull(),
 });

@@ -11,6 +11,7 @@ export const users = usersSchema.table("users", {
   email: text("email").unique().notNull(),
   passwordHash: text("password_hash").notNull(),
   name: text("name").notNull(),
+  slug: text("slug").unique().notNull(),
   role: text("role").default("customer").notNull(), // 'customer', 'vendor', 'admin'
   passwordResetToken: text("password_reset_token"), // Токен сброса пароля (уникальная строка/хэш)
   passwordResetExpiresAt: timestamp("password_reset_expires_at"), // Время истечения действия токена сброса

@@ -16,24 +16,24 @@ export class CatalogController {
           "catalog-controller",
           `Access denied for user ${currentUser?.id}: insufficient permissions`,
         );
-        return res
-          .status(403)
-          .json({
-            error: "Access denied: Only administrators can manage categories",
-          });
+        return res.status(403).json({
+          error: "Access denied: Only administrators can manage categories",
+        });
       }
 
-      const { name, parentId } = req.body;
+      // ФИКС: Достаем description из тела запроса
+      const { name, parentId, description } = req.body;
 
       // Валидация обязательных полей
       if (!name) {
         return res.status(400).json({ error: "Missing required field: name" });
       }
 
-      // 2. Вызываем бизнес-логику из сервиса
+      // 2. Вызываем бизнес-логику из сервиса, пробрасывая описание третьим параметром
       const result = await catalogService.createCategory(
         name,
         parentId || null,
+        description || null,
       );
       return res.status(201).json(result);
     } catch (error: any) {
@@ -67,35 +67,64 @@ export class CatalogController {
       const currentUser = req.user;
 
       // 1. Защита по роли: пускаем только продавцов
-      if (!currentUser || currentUser.role !== 'vendor') {
-        logger.warn('catalog-controller', `Access denied for user ${currentUser?.id}: only vendors can create products`);
-        return res.status(403).json({ error: 'Access denied: Only vendors can manage products' });
+      if (!currentUser || currentUser.role !== "vendor") {
+        logger.warn(
+          "catalog-controller",
+          `Access denied for user ${currentUser?.id}: only vendors can create products`,
+        );
+        return res
+          .status(403)
+          .json({ error: "Access denied: Only vendors can manage products" });
       }
 
-      const { title, price, categoryId, description, mainImage } = req.body;
+      // ФИКС: Достаем физические параметры веса и габаритов из тела запроса
+      const {
+        title,
+        price,
+        categoryId,
+        description,
+        mainImage,
+        weight,
+        length,
+        width,
+        height,
+      } = req.body;
 
       // Базовая валидация данных
       if (!title || price === undefined) {
-        return res.status(400).json({ error: 'Missing required fields: title, price' });
+        return res
+          .status(400)
+          .json({ error: "Missing required fields: title, price" });
       }
 
-      if (typeof price !== 'number' || price <= 0 || !Number.isInteger(price)) {
-        return res.status(400).json({ error: 'Invalid price: must be a positive integer (in cents/kopecks)' });
+      if (typeof price !== "number" || price <= 0 || !Number.isInteger(price)) {
+        return res
+          .status(400)
+          .json({
+            error:
+              "Invalid price: must be a positive integer (in cents/kopecks)",
+          });
       }
 
-      // 2. Вызываем сервис, передавая vendorId из JWT-токена
+      // 2. Вызываем сервис, передавая vendorId из JWT-токена и все новые логистические поля
       const result = await catalogService.createProduct(
         currentUser.id,
         title,
         price,
         categoryId || null,
         description || null,
-        mainImage || null
+        mainImage || null,
+        weight !== undefined ? Number(weight) : 0,
+        length !== undefined ? Number(length) : 0,
+        width !== undefined ? Number(width) : 0,
+        height !== undefined ? Number(height) : 0,
       );
 
       return res.status(201).json(result);
     } catch (error: any) {
-      logger.error('catalog-controller', 'Product creation failed', { error: error.message });
+      logger.error("catalog-controller", "Product creation failed", {
+        error: error.message,
+      });
       return res.status(400).json({ error: error.message });
     }
   }
@@ -109,8 +138,10 @@ export class CatalogController {
       const result = await catalogService.getAllProducts(categoryId as string);
       return res.status(200).json(result);
     } catch (error: any) {
-      logger.error('catalog-controller', 'Failed to fetch products', { error: error.message });
-      return res.status(500).json({ error: 'Internal server error' });
+      logger.error("catalog-controller", "Failed to fetch products", {
+        error: error.message,
+      });
+      return res.status(500).json({ error: "Internal server error" });
     }
   }
 }

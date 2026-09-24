@@ -21,17 +21,44 @@ export enum OrderSagaStep {
 }
 
 /**
+ * Строгая структура JSON-адреса, хранящаяся в базе данных маркетплейса
+ */
+export interface IStructuredAddress {
+  postalCode: string;
+  country: string;
+  region: string;
+  city: string;
+  street: string;
+  house: string;
+  block?: string;
+  flat?: string;
+  formattedAddress: string;
+}
+
+/**
  * Структура контекста данных, которые Сага хранит в оперативной памяти Redis и JSONB
  */
 export interface OrderSagaPayload {
   orderId: string;
   userId: string;
-  totalPrice: number;
+  totalPrice: number; // Изначальная стоимость товаров в центах/копейках без доставки
+
+  // ИСПРАВЛЕНИЕ: Перевели адреса со строки на строгий структурированный тип
+  shippingAddress: IStructuredAddress;
+  pickupAddress: IStructuredAddress;
+
   items: {
     productId: string;
     vendorId: string;
     price: number;
     quantity: number;
+
+    // ИСПРАВЛЕНИЕ: Добавили физические параметры товара для расчета доставки
+    weight: number;
+    length: number;
+    width: number;
+    height: number;
+    isFragile: boolean;
   }[];
   invoiceId?: string; // Заполняется воркером автоматически на шаге ISSUE_INVOICE
 }

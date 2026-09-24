@@ -10,6 +10,7 @@ import { billingService } from "../billing/billing.service";
 import { ordersService } from "../orders/orders.service";
 import { logger } from "../../shared/logger";
 import { inventories } from "../inventory/inventory.schema";
+import { generatePochtaRuUrl } from "../../shared/adapters/shipping/pochta.adapter"; // Наш готовый адаптер доставки
 
 /**
  * Фоновый воркер BullMQ для поэтапного выполнения шагов Саги
@@ -220,23 +221,77 @@ export const orderSagaWorker = new Worker<OrderSagaPayload>(
         { orderId },
       );
 
-      // ШАГ 2: АВТОМАТИЧЕСКОЕ ВЫСТАВЛЕНИЕ ИНВОЙСА
+      // ШАГ 2: АВТОМАТИЧЕСКОЕ ВЫСТАВЛЕНИЕ ИНВОЙСА + ДИНАМИЧЕСКИЙ РАСЧЕТ ДОСТАВКИ ПОЧТЫ
       logger.info(
         "saga-worker",
-        "Executing Step 2: Issuing customer invoice with isolated splits...",
+        "Executing Step 2: Issuing customer invoice with isolated splits & shipping calculation...",
         { orderId },
       );
 
       try {
+        let shippingCost = 0;
+
+        try {
+          // 1. Собираем идеальный динамический URL через Адаптер Почты России
+          const pochtaRuUrl = generatePochtaRuUrl({
+            items: payload.items,
+            pickupAddress: payload.pickupAddress,
+            shippingAddress: payload.shippingAddress,
+            totalPrice: payload.totalPrice,
+          });
+
+          // 2. Выполняем сетевой запрос к открытому API тарификатора Почты России
+          const response = await fetch(pochtaRuUrl);
+          if (!response.ok) {
+            throw new Error(
+              `Russian Post API responded with status code ${response.status}`,
+            );
+          }
+
+          const pochtaData = await response.json();
+
+          // 3. Вытаскиваем итоговую цену с НДС строго в копейках
+          if (!pochtaData.paynds) {
+            throw new Error(
+              "Invalid response format received from Russian Post API (missing paynds metric)",
+            );
+          }
+
+          shippingCost = Number(pochtaData.paynds);
+
+          logger.info(
+            "saga-worker",
+            "Successfully resolved dynamic shipping tariff from Russian Post",
+            {
+              orderId,
+              shippingCostInCents: shippingCost,
+            },
+          );
+        } catch (shippingError: any) {
+          logger.error(
+            "saga-worker",
+            "Shipping calculation failed, falling back to 0 or throwing",
+            {
+              orderId,
+              error: shippingError.message,
+            },
+          );
+          // Если доставка критична — прокидываем ошибку дальше в блок catch для отката склада
+          throw shippingError;
+        }
+
         const splits = payload.items.map((item) => ({
           vendorId: item.vendorId,
           amount: item.price * item.quantity,
         }));
 
+        // Финансовая точность: Прибавляем доставку к итоговой сумме счета в Биллинге
+        const finalInvoiceAmount = payload.totalPrice + shippingCost;
+
         const invoice = await billingService.createInvoice(
           orderId,
           payload.userId,
-          payload.totalPrice,
+          finalInvoiceAmount, // Передали итоговую сумму с учетом копеек доставки Почты
           splits,
         );
 
@@ -244,17 +299,17 @@ export const orderSagaWorker = new Worker<OrderSagaPayload>(
           .update(sagaProcesses)
           .set({
             currentStep: OrderSagaStep.PAYMENT_PENDING,
-            payload: { ...payload, invoiceId: invoice.id },
+            payload: { ...payload, invoiceId: invoice.id, shippingCost }, // Зафиксировали косты доставки в контексте процесса
             updatedAt: new Date(),
           })
           .where(eq(sagaProcesses.id, sagaId));
-
         logger.info(
           "saga-worker",
           "Step 2 completed. Saga transition successfully set to PAYMENT_PENDING",
           {
             orderId,
             invoiceId: invoice.id,
+            finalInvoiceAmount,
           },
         );
       } catch (billingError: any) {
@@ -263,7 +318,6 @@ export const orderSagaWorker = new Worker<OrderSagaPayload>(
           "Step 2 Failed: Billing generation crashed. Rolling back stock...",
           { orderId },
         );
-
         await db
           .update(sagaProcesses)
           .set({
@@ -273,14 +327,12 @@ export const orderSagaWorker = new Worker<OrderSagaPayload>(
             updatedAt: new Date(),
           })
           .where(eq(sagaProcesses.id, sagaId));
-
         for (const item of payload.items) {
           await inventoryService.releaseReservation(
             item.productId,
             item.quantity,
           );
         }
-
         await ordersService.cancelOrder(orderId, "system_compensation");
         return;
       }
@@ -293,7 +345,6 @@ export const orderSagaWorker = new Worker<OrderSagaPayload>(
           error: criticalError.message,
         },
       );
-
       await db
         .update(sagaProcesses)
         .set({
@@ -302,13 +353,11 @@ export const orderSagaWorker = new Worker<OrderSagaPayload>(
           updatedAt: new Date(),
         })
         .where(eq(sagaProcesses.id, sagaId));
-
       throw criticalError;
     }
   },
   { connection: redisConnection, concurrency: 1 },
 );
-
 logger.info(
   "saga-worker",
   "Order Saga background worker successfully registered and polling Redis",
