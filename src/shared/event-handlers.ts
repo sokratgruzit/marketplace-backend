@@ -5,6 +5,7 @@ import { sagaProcesses } from "../modules/saga/saga.schema";
 import { OrderSagaStep, OrderSagaPayload } from "../modules/saga/saga.types";
 import { billingService } from "../modules/billing/billing.service";
 import { ordersService } from "../modules/orders/orders.service";
+import { inventoryService } from "../modules/inventory/inventory.service"; // ДОБАВЛЕН ИМПОРТ
 import { eq } from "drizzle-orm";
 import { db } from "../config/database";
 import { logger } from "./logger";
@@ -71,6 +72,20 @@ export function initGlobalEventHandlers(): void {
   // 2. ОБРАБОТЧИКИ СИСТЕМНЫХ КОМАНД СAГИ (Слушают приказы от Orchestrator)
   // ===========================================================================
 
+  // Склад слушает команду на аварийный откат и снятие брони (Компенсация Саги)
+  eventBus.subscribe(
+    "inventory.release_reservation_command",
+    async (event: IntegrationEvent) => {
+      const { productId, quantity } = event.payload;
+      logger.info(
+        "inventory-handlers",
+        "Executing inventory.release_reservation_command from Redis task stream",
+        { productId, quantity },
+      );
+      await inventoryService.releaseReservation(productId, quantity);
+    },
+  );
+
   // Биллинг слушает команду на автоматическое выставление счета
   eventBus.subscribe(
     "billing.create_invoice_command",
@@ -82,6 +97,20 @@ export function initGlobalEventHandlers(): void {
         { orderId, amount },
       );
       await billingService.createInvoice(orderId, userId, amount, splits);
+    },
+  );
+
+  // Биллинг слушает команду на аннулирование счета при отмене заказа
+  eventBus.subscribe(
+    "billing.cancel_invoice_command",
+    async (event: IntegrationEvent) => {
+      const { invoiceId } = event.payload;
+      logger.info(
+        "billing-handlers",
+        "Executing billing.cancel_invoice_command from Redis task stream",
+        { invoiceId },
+      );
+      await billingService.cancelInvoiceByOrderId(invoiceId);
     },
   );
 

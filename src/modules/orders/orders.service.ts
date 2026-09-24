@@ -4,7 +4,12 @@ import { orders, orderItems } from "./orders.schema";
 import { VALID_ORDER_STATUSES, OrderStatus } from "./orders.types";
 import { eventBus } from "../../shared/event-bus";
 import { logger } from "../../shared/logger";
-import { IStructuredAddress } from "../saga/saga.types"; // Легальный импорт типа из Саги
+import {
+  IStructuredAddress,
+  SagaStatus,
+  OrderSagaStep,
+} from "../saga/saga.types";
+import { sagaProcesses } from "../saga/saga.schema";
 
 export interface CreateOrderItemInput {
   productId: string;
@@ -204,10 +209,11 @@ export class OrdersService {
    */
   async cancelOrder(orderId: string, userId: string): Promise<any> {
     try {
-      const queryCondition =
-        userId === "system_compensation"
-          ? eq(orders.id, orderId)
-          : and(eq(orders.id, orderId), eq(orders.userId, userId));
+      const isSystemCompensation = userId === "system_compensation";
+
+      const queryCondition = isSystemCompensation
+        ? eq(orders.id, orderId)
+        : and(eq(orders.id, orderId), eq(orders.userId, userId));
 
       const [existingOrder] = await db
         .select()
@@ -225,11 +231,88 @@ export class OrdersService {
         );
       }
 
-      const [cancelledOrder] = await db
-        .update(orders)
-        .set({ status: OrderStatus.CANCELLED, updatedAt: new Date() })
-        .where(eq(orders.id, orderId))
-        .returning();
+      const itemsRecords = await db
+        .select()
+        .from(orderItems)
+        .where(eq(orderItems.orderId, orderId));
+
+      // Запускаем атомарную транзакцию для синхронизации отмены с распределенным оркестратором
+      const cancelledOrder = await db.transaction(async (tx) => {
+        // Если отмена инициирована пользователем, мы обязаны перехватить и остановить Сагу
+        if (!isSystemCompensation) {
+          // 1. Применяем пессимистичную блокировку FOR UPDATE на состояние Саги
+          const [associatedSaga] = await tx
+            .select()
+            .from(sagaProcesses)
+            .where(eq(sagaProcesses.orderId, orderId))
+            .for("update")
+            .limit(1);
+
+          if (associatedSaga) {
+            // Если сага уже успела финализироваться оплатой — запрещаем отмену
+            if (associatedSaga.status === SagaStatus.COMPLETED) {
+              throw new Error(
+                "Cannot cancel order because payment has already been completed and settled",
+              );
+            }
+
+            // 2. Ломаем стейт-машину Саги, чтобы BullMQ воркер проигнорировал любые другие триггеры
+            await tx
+              .update(sagaProcesses)
+              .set({
+                status: SagaStatus.FAILED,
+                currentStep: OrderSagaStep.CANCELLED,
+                errorLog:
+                  "Order cancelled manually by the customer via HTTP route context",
+                updatedAt: new Date(),
+              })
+              .where(eq(sagaProcesses.id, associatedSaga.id));
+
+            logger.info(
+              "orders-service",
+              "Saga process state engine intercepted and moved to FAILED/CANCELLED",
+              { orderId, sagaId: associatedSaga.id },
+            );
+
+            // 3. Вытаскиваем накопленные Сагой метаданные из JSONB (инвойс)
+            const sagaPayload = associatedSaga.payload as any;
+            const invoiceId = sagaPayload?.invoiceId || null;
+
+            // 4. Генерируем веер асинхронных команд отката в Redis
+            // Освобождаем складские резервы
+            for (const item of itemsRecords) {
+              await eventBus.publish(
+                "orders",
+                "inventory.release_reservation_command",
+                {
+                  productId: item.productId,
+                  quantity: item.quantity,
+                },
+              );
+            }
+
+            // Если Сага успела выставить инвойс на шаге 2 — даем команду Биллингу его аннулировать
+            if (invoiceId) {
+              await eventBus.publish(
+                "orders",
+                "billing.cancel_invoice_command",
+                {
+                  invoiceId,
+                },
+              );
+            }
+          }
+        }
+
+        // Обновляем статус самого заголовка заказа
+        const [updatedOrder] = await tx
+          .update(orders)
+          .set({ status: OrderStatus.CANCELLED, updatedAt: new Date() })
+          .where(eq(orders.id, orderId))
+          .returning();
+
+        return updatedOrder;
+      });
 
       logger.info(
         "orders-service",
@@ -237,12 +320,7 @@ export class OrdersService {
         { orderId, userId },
       );
 
-      const itemsRecords = await db
-        .select()
-        .from(orderItems)
-        .where(eq(orderItems.orderId, orderId));
-
-      // Переводим отмену заказа на рельсы Redis шины
+      // Публикуем финальное интеграционное событие отмены заказа для внешних доменов (метрики, аналитика)
       await eventBus.publish("orders", "order.cancelled", {
         orderId: cancelledOrder.id,
         userId: cancelledOrder.userId,
