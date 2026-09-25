@@ -20,11 +20,9 @@ export class BillingController {
     }
 
     if (!invoiceId || typeof invoiceId !== "string") {
-      return res
-        .status(400)
-        .json({
-          error: 'Bad Request: "invoiceId" is required and must be a string',
-        });
+      return res.status(400).json({
+        error: 'Bad Request: "invoiceId" is required and must be a string',
+      });
     }
 
     try {
@@ -121,12 +119,10 @@ export class BillingController {
     }
 
     if (!amount || typeof amount !== "number" || amount <= 0) {
-      return res
-        .status(400)
-        .json({
-          error:
-            'Bad Request: "amount" must be a positive integer greater than zero',
-        });
+      return res.status(400).json({
+        error:
+          'Bad Request: "amount" must be a positive integer greater than zero',
+      });
     }
 
     try {

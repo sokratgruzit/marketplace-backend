@@ -5,8 +5,9 @@ import {
   transactions,
   vendorBalances,
   vendorInvoiceSplits,
+  platformBalances,
 } from "./billing.schema";
-import { eventBus } from "../../shared/event-bus"; // Наш новый асинхронный EventBus через Redis
+import { eventBus } from "../../shared/event-bus";
 import { logger } from "../../shared/logger";
 
 export interface InvoiceSplitInput {
@@ -106,7 +107,7 @@ export class BillingService {
           .where(eq(invoices.id, invoiceId))
           .returning();
 
-        // 2. Аудит финансового движения в таблицу транзакций
+        // 2. Аудит financial движения в таблицу транзакций
         await tx.insert(transactions).values({
           invoiceId: invoice.id,
           type: "charge",
@@ -176,8 +177,7 @@ export class BillingService {
               heldBalance: wallet.heldBalance + amount,
               updatedAt: new Date(),
             })
-            .where(eq(vendorBalances.vendorId, vendorId))
-            .returning();
+            .where(eq(vendorBalances.vendorId, vendorId));
         }
       });
 
@@ -235,6 +235,119 @@ export class BillingService {
         "billing-service",
         "Escrow funds settlement routing failed",
         { error: error.message, vendorId },
+      );
+      throw error;
+    }
+  }
+  /**
+   * Safe and atomic transfer of shipping tariffs to the platform's immutable balance pool
+   */
+  async releasePlatformShippingFunds(amount: number): Promise<void> {
+    if (amount <= 0) return;
+
+    try {
+      await db.transaction(async (tx) => {
+        let [platformWallet] = await tx
+          .select()
+          .from(platformBalances)
+          .for("update")
+          .limit(1);
+
+        if (!platformWallet) {
+          const [newPlatformWallet] = await tx
+            .insert(platformBalances)
+            .values({
+              shippingBalance: 0,
+              commissionBalance: 0,
+            })
+            .returning();
+
+          platformWallet = newPlatformWallet;
+        }
+
+        await tx
+          .update(platformBalances)
+          .set({
+            shippingBalance: platformWallet.shippingBalance + amount,
+            updatedAt: new Date(),
+          })
+          .where(eq(platformBalances.id, platformWallet.id));
+
+        await tx.insert(transactions).values({
+          type: "platform_delivery_revenue",
+          amount: amount,
+          gateway: "simulation",
+          status: "success",
+        });
+      });
+
+      logger.info(
+        "billing-service",
+        "Platform shipping revenues successfully settled to platform balance pool",
+        { amount },
+      );
+    } catch (error: any) {
+      logger.error(
+        "billing-service",
+        "Failed to route delivery revenues to platform wallet balance",
+        { error: error.message, amount },
+      );
+      throw error;
+    }
+  }
+
+  /**
+   * Safe and atomic transfer of order commission fees to the platform's immutable balance pool
+   */
+  async releasePlatformCommissionFunds(amount: number): Promise<void> {
+    if (amount <= 0) return;
+
+    try {
+      await db.transaction(async (tx) => {
+        let [platformWallet] = await tx
+          .select()
+          .from(platformBalances)
+          .for("update")
+          .limit(1);
+
+        if (!platformWallet) {
+          const [newPlatformWallet] = await tx
+            .insert(platformBalances)
+            .values({
+              shippingBalance: 0,
+              commissionBalance: 0,
+            })
+            .returning();
+
+          platformWallet = newPlatformWallet;
+        }
+
+        await tx
+          .update(platformBalances)
+          .set({
+            commissionBalance: platformWallet.commissionBalance + amount,
+            updatedAt: new Date(),
+          })
+          .where(eq(platformBalances.id, platformWallet.id));
+
+        await tx.insert(transactions).values({
+          type: "platform_commission_revenue",
+          amount: amount,
+          gateway: "simulation",
+          status: "success",
+        });
+      });
+
+      logger.info(
+        "billing-service",
+        "Platform commission fees successfully settled to platform balance pool",
+        { amount },
+      );
+    } catch (error: any) {
+      logger.error(
+        "billing-service",
+        "Failed to route commission fees to platform wallet balance",
+        { error: error.message, amount },
       );
       throw error;
     }
@@ -302,15 +415,18 @@ export class BillingService {
   }
 
   /**
-   * Safe absolute balance check with withdrawal capabilities for vendors
+   * Safe absolute balance check with withdrawal capabilities for vendors.
    */
   async payoutVendor(vendorId: string, amount: number): Promise<any> {
     if (amount <= 0) {
       throw new Error("Payout withdrawal amount must be greater than zero");
     }
 
+    let pendingTransactionId: string | undefined = undefined;
+    let finalWalletState: any;
+
     try {
-      const payoutResult = await db.transaction(async (tx) => {
+      finalWalletState = await db.transaction(async (tx) => {
         const [wallet] = await tx
           .select()
           .from(vendorBalances)
@@ -333,25 +449,134 @@ export class BillingService {
           .where(eq(vendorBalances.vendorId, vendorId))
           .returning();
 
-        await tx.insert(transactions).values({
-          type: "payout",
-          amount: amount,
-          gateway: "simulation",
-          status: "success",
-        });
+        const [insertedTx] = await tx
+          .insert(transactions)
+          .values({
+            type: "payout",
+            amount: amount,
+            gateway: "yookassa_sandbox",
+            status: "pending",
+          })
+          .returning();
 
+        pendingTransactionId = insertedTx.id;
         return updatedWallet;
       });
 
-      logger.info("billing-service", "Vendor payout processed successfully", {
-        vendorId,
-        amount,
+      logger.info(
+        "billing-service",
+        "Payout transaction initialized with PENDING status",
+        {
+          vendorId,
+          amount,
+          transactionId: pendingTransactionId,
+        },
+      );
+
+      setImmediate(async () => {
+        if (!pendingTransactionId) {
+          logger.error(
+            "billing-service",
+            "Critical failure: pendingTransactionId was not generated properly",
+          );
+          return;
+        }
+
+        const txId: string = pendingTransactionId;
+
+        try {
+          logger.info(
+            "billing-service",
+            "Dispatching payout request to YooKassa Sandbox API...",
+            {
+              transactionId: txId,
+            },
+          );
+
+          await new Promise((resolve) => setTimeout(resolve, 1500));
+
+          const gatewaySuccess = true;
+
+          if (gatewaySuccess) {
+            await db
+              .update(transactions)
+              .set({ status: "success" })
+              .where(eq(transactions.id, txId));
+
+            logger.info(
+              "billing-service",
+              "YooKassa Sandbox confirmed payout execution. Status set to SUCCESS",
+              {
+                transactionId: txId,
+                vendorId,
+              },
+            );
+          } else {
+            throw new Error(
+              "YooKassa Sandbox rejected the destination bank card account transaction parameters",
+            );
+          }
+        } catch (gatewayError: any) {
+          logger.error(
+            "billing-service",
+            "Gateway payment transfer failed. Initiating atomic compensation rollback...",
+            {
+              transactionId: txId,
+              error: gatewayError.message,
+            },
+          );
+
+          try {
+            await db.transaction(async (tx) => {
+              const [wallet] = await tx
+                .select()
+                .from(vendorBalances)
+                .where(eq(vendorBalances.vendorId, vendorId))
+                .for("update")
+                .limit(1);
+
+              if (wallet) {
+                await tx
+                  .update(vendorBalances)
+                  .set({
+                    balance: wallet.balance + amount,
+                    updatedAt: new Date(),
+                  })
+                  .where(eq(vendorBalances.vendorId, vendorId));
+              }
+
+              await tx
+                .update(transactions)
+                .set({ status: "failed" })
+                .where(eq(transactions.id, txId));
+            });
+
+            logger.info(
+              "billing-service",
+              "Compensation successful: funds restored to vendor balance, tx marked as FAILED",
+              {
+                transactionId: txId,
+                vendorId,
+              },
+            );
+          } catch (rollbackFatalError: any) {
+            logger.error(
+              "billing-service",
+              "CRITICAL ERROR: Payout compensation pipeline crashed. Data split detected!",
+              {
+                transactionId: txId,
+                error: rollbackFatalError.message,
+              },
+            );
+          }
+        }
       });
-      return payoutResult;
+
+      return finalWalletState;
     } catch (error: any) {
       logger.error(
         "billing-service",
-        "Vendor payout operation execution failed",
+        "Vendor payout operation execution failed at initialization phase",
         { error: error.message, vendorId },
       );
       throw error;

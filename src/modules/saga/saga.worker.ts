@@ -5,10 +5,10 @@ import { redisConnection } from "../../config/redis";
 import { ORDER_SAGA_QUEUE_NAME } from "./saga.queue";
 import { sagaProcesses } from "./saga.schema";
 import { SagaStatus, OrderSagaStep, OrderSagaPayload } from "./saga.types";
-import { eventBus } from "../../shared/event-bus"; // Наша шина Redis для отправки команд модулям
+import { eventBus } from "../../shared/event-bus";
 import { logger } from "../../shared/logger";
 import { inventories } from "../inventory/inventory.schema";
-import { generatePochtaRuUrl } from "../../shared/adapters/shipping/pochta.adapter"; // Наш готовый адаптер доставки
+import { generatePochtaRuUrl } from "../../shared/adapters/shipping/pochta.adapter";
 
 /**
  * Фоновый воркер BullMQ для поэтапного выполнения шагов Саги
@@ -57,7 +57,7 @@ export const orderSagaWorker = new Worker<OrderSagaPayload>(
       }
 
       // =======================================================================
-      // ВЕТВЛЕНИЕ: ЕСЛИ ЭТО ПИНОК ОПЛАТЫ ИЗ БИЛЛИНГА (PAYMENT_PENDING)
+      // ВЕТВЛЕНИЕ: ЕСЛИ ЭТО ПИНОК ОПЛАТЫ ИЗ БИЛЛИНГА (PAYMENT_PENDING) - ШАГ 3
       // =======================================================================
       if (currentSagaRecord.currentStep === OrderSagaStep.PAYMENT_PENDING) {
         logger.info(
@@ -67,8 +67,6 @@ export const orderSagaWorker = new Worker<OrderSagaPayload>(
         );
 
         try {
-          // ИЗОЛЯЦИЯ ДОМЕНОВ: Вместо прямых вызовов сервисов шлем асинхронные команды через Redis
-
           // 1. Команда складу списать заблокированный товар намертво
           for (const item of payload.items) {
             await eventBus.publish(
@@ -82,10 +80,21 @@ export const orderSagaWorker = new Worker<OrderSagaPayload>(
           }
 
           // 2. Команда биллингу распределить заблокированный кэш на балансы вендоров
-          const splits = payload.items.map((item) => ({
-            vendorId: item.vendorId,
-            amount: item.price * item.quantity,
-          }));
+          // Рассчитываем сплиты с учетом 15% дефолтной комиссии маркетплейса при удержании холдов
+          const splits = payload.items.map((item) => {
+            const rate =
+              (item as any).commissionRate !== undefined
+                ? (item as any).commissionRate
+                : 1500;
+            const itemTotal = item.price * item.quantity;
+            const platformCommission = Math.floor((itemTotal * rate) / 10000);
+            const vendorShare = itemTotal - platformCommission;
+
+            return {
+              vendorId: item.vendorId,
+              amount: vendorShare,
+            };
+          });
 
           for (const split of splits) {
             if (split.vendorId && split.amount > 0) {
@@ -165,10 +174,8 @@ export const orderSagaWorker = new Worker<OrderSagaPayload>(
       });
 
       try {
-        // Локальная транзакция Саги для row-level локов таблицы склада
         await db.transaction(async (tx) => {
           for (const item of payload.items) {
-            // 1. Селект с блокировкой строки напрямую
             const [stockRecord] = await tx
               .select()
               .from(inventories)
@@ -182,7 +189,6 @@ export const orderSagaWorker = new Worker<OrderSagaPayload>(
               );
             }
 
-            // 2. Валидация остатка на месте
             const availableStock = stockRecord.stock - stockRecord.reserved;
             if (availableStock < item.quantity) {
               throw new Error(
@@ -190,7 +196,6 @@ export const orderSagaWorker = new Worker<OrderSagaPayload>(
               );
             }
 
-            // 3. Атомарное обновление резерва внутри транзакции
             await tx
               .update(inventories)
               .set({
@@ -225,7 +230,6 @@ export const orderSagaWorker = new Worker<OrderSagaPayload>(
           })
           .where(eq(sagaProcesses.id, sagaId));
 
-        // КОМЕНДА ИЗМЕНЕНИЯ СТАТУСА: Даем асинхронный приказ на отмену заказа через Redis шину
         await eventBus.publish("saga", "orders.cancel_order_command", {
           orderId,
           reason: "system_compensation",
@@ -250,7 +254,6 @@ export const orderSagaWorker = new Worker<OrderSagaPayload>(
         let shippingCost = 0;
 
         try {
-          // 1. Собираем идеальный динамический URL через Адаптер Почты России
           const pochtaRuUrl = generatePochtaRuUrl({
             items: payload.items,
             pickupAddress: payload.pickupAddress,
@@ -258,7 +261,6 @@ export const orderSagaWorker = new Worker<OrderSagaPayload>(
             totalPrice: payload.totalPrice,
           });
 
-          // 2. Выполняем сетевой запрос к открытому API тарификатора Почты России
           const response = await fetch(pochtaRuUrl);
           if (!response.ok) {
             throw new Error(
@@ -268,7 +270,6 @@ export const orderSagaWorker = new Worker<OrderSagaPayload>(
 
           const pochtaData = await response.json();
 
-          // 3. Вытаскиваем итоговую цену с НДС строго в копейках
           if (!pochtaData.paynds) {
             throw new Error(
               "Invalid response format received from Russian Post API (missing paynds metric)",
@@ -294,34 +295,41 @@ export const orderSagaWorker = new Worker<OrderSagaPayload>(
               error: shippingError.message,
             },
           );
-          // Если доставка критична — прокидываем ошибку дальше в блок catch для отката склада
           throw shippingError;
         }
 
-        const splits = payload.items.map((item) => ({
-          vendorId: item.vendorId,
-          amount: item.price * item.quantity,
-        }));
-        // Финансовая точность: Прибавляем доставку к итоговой сумме счета в Биллинге
+        // Рассчитываем сплиты с учетом 15% дефолтной комиссии маркетплейса
+        const splits = payload.items.map((item) => {
+          const rate =
+            (item as any).commissionRate !== undefined
+              ? (item as any).commissionRate
+              : 1500;
+          const itemTotal = item.price * item.quantity;
+          const platformCommission = Math.floor((itemTotal * rate) / 10000);
+          const vendorShare = itemTotal - platformCommission;
+          return {
+            vendorId: item.vendorId,
+            amount: vendorShare,
+          };
+        });
         const finalInvoiceAmount = payload.totalPrice + shippingCost;
-        // ИЗОЛЯЦИЯ ДОМЕНОВ: Вместо прямого вызова сервиса шлем команду на создание счета в Redis
         await eventBus.publish("saga", "billing.create_invoice_command", {
           orderId,
           userId: payload.userId,
-          amount: finalInvoiceAmount, // Передали итоговую сумму с учетом копеек доставки Почты
+          amount: finalInvoiceAmount,
           splits,
         });
         await db
           .update(sagaProcesses)
           .set({
             currentStep: OrderSagaStep.PAYMENT_PENDING,
-            payload: { ...payload, shippingCost, finalInvoiceAmount }, // Зафиксировали косты доставки в контексте процесса
+            payload: { ...payload, shippingCost, finalInvoiceAmount },
             updatedAt: new Date(),
           })
           .where(eq(sagaProcesses.id, sagaId));
         logger.info(
           "saga-worker",
-          "Step 2 completed. Saga transition successfully set to PAYMENT_PENDING",
+          "Step 2 completed. 15% marketplace commission applied to vendor splits successfully",
           {
             orderId,
             finalInvoiceAmount,
@@ -342,7 +350,6 @@ export const orderSagaWorker = new Worker<OrderSagaPayload>(
             updatedAt: new Date(),
           })
           .where(eq(sagaProcesses.id, sagaId));
-        // КОМПЕНСАЦИОННЫЕ КОМАНДЫ ЧЕРЕЗ REDIS BUS: Асинхронно отдаем приказ складу снять бронь
         for (const item of payload.items) {
           await eventBus.publish(
             "saga",
@@ -353,7 +360,6 @@ export const orderSagaWorker = new Worker<OrderSagaPayload>(
             },
           );
         }
-        // Асинхронно отдаем приказ модулю заказов перевести статус в 'cancelled'
         await eventBus.publish("saga", "orders.cancel_order_command", {
           orderId,
           reason: "system_compensation",
