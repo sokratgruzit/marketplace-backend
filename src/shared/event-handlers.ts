@@ -4,8 +4,12 @@ import { orderSagaQueue } from "../modules/saga/saga.queue";
 import { sagaProcesses } from "../modules/saga/saga.schema";
 import { OrderSagaStep, OrderSagaPayload } from "../modules/saga/saga.types";
 import { billingService } from "../modules/billing/billing.service";
+import {
+  invoices,
+  vendorInvoiceSplits,
+} from "../modules/billing/billing.schema";
 import { ordersService } from "../modules/orders/orders.service";
-import { inventoryService } from "../modules/inventory/inventory.service"; // ДОБАВЛЕН ИМПОРТ
+import { inventoryService } from "../modules/inventory/inventory.service";
 import { eq } from "drizzle-orm";
 import { db } from "../config/database";
 import { logger } from "./logger";
@@ -153,6 +157,110 @@ export function initGlobalEventHandlers(): void {
         { orderId, reason },
       );
       await ordersService.cancelOrder(orderId, "system_compensation");
+    },
+  );
+
+  // ===========================================================================
+  // 3. ДОМЕННЫЕ ПОДПИСЧИКИ МЕЖМОДУЛЬНОЙ СИНХРОНИЗАЦИИ
+  // ===========================================================================
+
+  // Биллинг перехватывает обновление статуса заказа для автоматического релиза холдов
+  eventBus.subscribe(
+    "order.status_updated",
+    async (event: IntegrationEvent) => {
+      const { orderId, status } = event.payload;
+
+      if (status !== "delivered") return;
+
+      logger.info(
+        "billing-handlers",
+        "Intercepted order.status_updated with 'delivered' status. Initiating escrow release...",
+        { orderId },
+      );
+
+      const [invoiceRecord] = await db
+        .select()
+        .from(invoices)
+        .where(eq(invoices.orderId, orderId))
+        .limit(1);
+
+      if (!invoiceRecord) {
+        logger.warn(
+          "billing-handlers",
+          "Invoice context not found for delivered order token",
+          { orderId },
+        );
+        return;
+      }
+
+      const splitsRecords = await db
+        .select()
+        .from(vendorInvoiceSplits)
+        .where(eq(vendorInvoiceSplits.invoiceId, invoiceRecord.id));
+
+      if (splitsRecords.length === 0) {
+        logger.warn(
+          "billing-handlers",
+          "No financial vendor splits registered for invoice record",
+          { invoiceId: invoiceRecord.id },
+        );
+        return;
+      }
+
+      // Высвобождаем замороженные средства для каждого вендора асинхронно
+      let totalSplitsAmount = 0;
+      for (const split of splitsRecords) {
+        await billingService.releaseVendorFunds(split.vendorId, split.amount);
+        totalSplitsAmount += split.amount;
+      }
+
+      // 1. Читаем сохраненный контекст Саги для вытаскивания чистой стоимости Почты
+      const [sagaRecord] = await db
+        .select()
+        .from(sagaProcesses)
+        .where(eq(sagaProcesses.orderId, orderId))
+        .limit(1);
+
+      let shippingAmount = 0;
+      if (sagaRecord && sagaRecord.payload) {
+        const sagaPayload = sagaRecord.payload as any;
+        shippingAmount = Number(sagaPayload.shippingCost || 0);
+      }
+
+      // Если в Саге нет стоимости доставки, страхуем по старой дельте
+      if (shippingAmount === 0) {
+        shippingAmount = invoiceRecord.amount - totalSplitsAmount;
+      }
+
+      // 2. Вычисляем чиссию комиссию 15%, удержанную маркетплейсом с товаров
+      const totalItemsPrice = invoiceRecord.amount - shippingAmount;
+      const commissionAmount = Math.max(0, totalItemsPrice - totalSplitsAmount);
+
+      // 3. Атомарно пополняем логистический баланс маркетплейса
+      if (shippingAmount > 0) {
+        logger.info(
+          "billing-handlers",
+          "Settling platform shipping revenues to logistics pool...",
+          { orderId, shippingAmount },
+        );
+        await billingService.releasePlatformShippingFunds(shippingAmount);
+      }
+
+      // 4. Атомарно пополняем комиссионный баланс чистой прибыли маркетплейса
+      if (commissionAmount > 0) {
+        logger.info(
+          "billing-handlers",
+          "Settling platform 15% default marketplace commission revenues...",
+          { orderId, commissionAmount },
+        );
+        await billingService.releasePlatformCommissionFunds(commissionAmount);
+      }
+
+      logger.info(
+        "billing-handlers",
+        "Escrow balance release sequence completed for all order vendors and platform logistics/commission pools",
+        { orderId, shippingAmount, commissionAmount },
+      );
     },
   );
 
