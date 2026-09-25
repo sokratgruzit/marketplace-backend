@@ -27,7 +27,7 @@ export const products = catalogSchema.table("products", {
   title: text("title").notNull(),
   slug: text("slug").unique().notNull(),
   description: text("description"),
-  price: integer("price").notNull(), 
+  price: integer("price").notNull(),
   mainImage: text("main_image"),
   // Вес товара в граммах (например, 500г = 500)
   weight: integer("weight").default(0).notNull(),
@@ -35,6 +35,8 @@ export const products = catalogSchema.table("products", {
   length: integer("length").default(0).notNull(),
   width: integer("width").default(0).notNull(),
   height: integer("height").default(0).notNull(),
+  // ПРОДАКШЕН-СТАНДАРТ: Кэшированный доступный остаток для быстрой фильтрации на витрине
+  availableStock: integer("available_stock").default(0).notNull(),
   createdAt: timestamp("created_at").defaultNow().notNull(),
   updatedAt: timestamp("updated_at").defaultNow().notNull(),
 });

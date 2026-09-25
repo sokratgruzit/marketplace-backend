@@ -1,0 +1,1 @@
+ALTER TABLE "catalog"."products" ADD COLUMN "available_stock" integer DEFAULT 0 NOT NULL;

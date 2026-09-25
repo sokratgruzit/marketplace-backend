@@ -1,8 +1,8 @@
 import bcrypt from "bcrypt";
 import jwt from "jsonwebtoken";
-import { eq, and, gte } from "drizzle-orm";
+import { eq, and, gte, ne } from "drizzle-orm"; // ДОБАВЛЕН ИМПОРТ ne ОПЕРАТОРА
 import { db } from "../../config/database";
-import { users } from "./users.schema";
+import { users, userAddresses, deviceTokens } from "./users.schema"; // ДОБАВЛЕНЫ ИМПОРТЫ ТАБЛИЦ АДРЕСОВ И ТОКЕНОВ
 import { logger } from "../../shared/logger";
 import { eventBus } from "../../shared/event-bus";
 import { slugify } from "../../shared/utils/slugify";
@@ -46,7 +46,6 @@ export class UsersService {
     let isSlugUnique = false;
 
     while (!isSlugUnique) {
-      // ИСПРАВЛЕНИЕ: Проверяем уникальность строго по колонке users.slug, а не по токену сброса!
       const [existingUserWithSlug] = await db
         .select()
         .from(users)
@@ -54,10 +53,8 @@ export class UsersService {
         .limit(1);
 
       if (!existingUserWithSlug) {
-        // Если никого не нашли — слаг свободен! Выходим из цикла
         isSlugUnique = true;
       } else {
-        // Если слаг занят, прибавляем дефис и счетчик (например: master-lohundra-1)
         finalSlug = `${baseSlug}-${counter}`;
         counter++;
       }
@@ -71,7 +68,7 @@ export class UsersService {
         passwordHash,
         name,
         role,
-        slug: finalSlug, // Передаем гарантированно уникальный слаг
+        slug: finalSlug,
       })
       .returning();
 
@@ -102,7 +99,6 @@ export class UsersService {
    * Аутентификация (Вход) пользователя и генерация JWT
    */
   async login(email: string, passwordPlain: string) {
-    // 1. Ищем пользователя в базе
     const [user] = await db
       .select()
       .from(users)
@@ -116,7 +112,6 @@ export class UsersService {
       throw new Error("Invalid email or password");
     }
 
-    // 2. Проверяем пароль
     const isPasswordValid = await bcrypt.compare(
       passwordPlain,
       user.passwordHash,
@@ -129,7 +124,6 @@ export class UsersService {
       throw new Error("Invalid email or password");
     }
 
-    // 3. Генерируем JWT (токен живет 1 день)
     const token = jwt.sign(
       { id: user.id, email: user.email, role: user.role },
       this.jwtSecret,
@@ -164,11 +158,9 @@ export class UsersService {
         "users-service",
         `Password reset requested for non-existent email: ${email}`,
       );
-      // Возвращаем резолв ради безопасности, чтобы злоумышленники не перебирали базу email-адресов
       return;
     }
 
-    // Генерируем токен и время жизни (текущее время + 1 час)
     const resetToken = crypto.randomBytes(32).toString("hex");
     const expiresAt = new Date();
     expiresAt.setHours(expiresAt.getHours() + 1);
@@ -188,7 +180,6 @@ export class UsersService {
       { userId: user.id },
     );
 
-    // Публикуем асинхронное событие в рамках жесткой изоляции доменов
     await eventBus.publish("users", "user.password_reset_requested", {
       userId: user.id,
       email: user.email,
@@ -196,14 +187,12 @@ export class UsersService {
       token: resetToken,
     });
   }
-
   /**
    * Завершение сброса пароля: проверка токена и обновление хэша
    */
   async resetPassword(token: string, passwordPlain: string): Promise<void> {
     const now = new Date();
 
-    // Ищем пользователя с подходящим токеном, у которого время жизни еще не истекло
     const [user] = await db
       .select()
       .from(users)
@@ -223,11 +212,9 @@ export class UsersService {
       throw new Error("Invalid or expired password reset token");
     }
 
-    // Хэшируем новый пароль
     const saltRounds = 10;
     const newPasswordHash = await bcrypt.hash(passwordPlain, saltRounds);
 
-    // Обновляем данные пользователя и очищаем временные поля сброса
     await db
       .update(users)
       .set({
@@ -242,6 +229,226 @@ export class UsersService {
       "users-service",
       `Password successfully reset for user ID: ${user.id}`,
     );
+  }
+
+  /**
+   * Обновление базовых полей профиля (Имя, Аватарка, Описание магазина)
+   */
+  async updateProfile(
+    userId: string,
+    data: {
+      name?: string;
+      avatarUrl?: string | null;
+      description?: string | null;
+    },
+  ) {
+    try {
+      const updatePayload: any = { updatedAt: new Date() };
+
+      if (data.name !== undefined) updatePayload.name = data.name;
+      if (data.avatarUrl !== undefined)
+        updatePayload.avatarUrl = data.avatarUrl;
+      if (data.description !== undefined)
+        updatePayload.description = data.description;
+
+      const [updatedUser] = await db
+        .update(users)
+        .set(updatePayload)
+        .where(eq(users.id, userId))
+        .returning();
+
+      if (!updatedUser) {
+        throw new Error("User record not found");
+      }
+
+      logger.info(
+        "users-service",
+        `User profile attributes updated successfully`,
+        { userId },
+      );
+      return updatedUser;
+    } catch (error: any) {
+      logger.error("users-service", `Failed to modify user profile metadata`, {
+        userId,
+        error: error.message,
+      });
+      throw error;
+    }
+  }
+
+  /**
+   * Добавление нового адреса с атомарной транзакционной гарантией уникальности флага 'isDefault'
+   */
+  async addAddress(
+    userId: string,
+    data: {
+      title?: string;
+      postalCode: string;
+      country?: string;
+      region: string;
+      city: string;
+      street: string;
+      house: string;
+      flat?: string | null;
+      formattedAddress?: string | null;
+      isDefault?: boolean;
+    },
+  ) {
+    try {
+      const isDefault = data.isDefault ?? false;
+
+      const newAddress = await db.transaction(async (tx) => {
+        // Если новый адрес устанавливается по умолчанию — сбрасываем флаг у всех старых адресов пользователя
+        if (isDefault) {
+          await tx
+            .update(userAddresses)
+            .set({ isDefault: false, updatedAt: new Date() })
+            .where(
+              and(
+                eq(userAddresses.userId, userId),
+                eq(userAddresses.isDefault, true),
+              ),
+            );
+        }
+
+        const [insertedAddress] = await tx
+          .insert(userAddresses)
+          .values({
+            userId,
+            title: data.title || "Мой адрес",
+            postalCode: data.postalCode,
+            country: data.country || "Россия",
+            region: data.region,
+            city: data.city,
+            street: data.street,
+            house: data.house,
+            flat: data.flat || null,
+            formattedAddress: data.formattedAddress || null,
+            isDefault,
+          })
+          .returning();
+
+        return insertedAddress;
+      });
+
+      logger.info(
+        "users-service",
+        `User structured shipping destination address registered`,
+        {
+          userId,
+          addressId: newAddress.id,
+        },
+      );
+      return newAddress;
+    } catch (error: any) {
+      logger.error(
+        "users-service",
+        `Failed to append structured destination vector`,
+        { userId, error: error.message },
+      );
+      throw error;
+    }
+  }
+
+  /**
+   * Получение списка всех сохраненных адресов текущего пользователя
+   */
+  async getUserAddresses(userId: string) {
+    try {
+      return await db
+        .select()
+        .from(userAddresses)
+        .where(eq(userAddresses.userId, userId))
+        .orderBy(userAddresses.createdAt);
+    } catch (error: any) {
+      logger.error(
+        "users-service",
+        `Failed to extract user address pool vectors`,
+        { userId, error: error.message },
+      );
+      throw error;
+    }
+  }
+
+  /**
+   * Удаление адреса по ID с проверкой прав владения
+   */
+  async deleteAddress(userId: string, addressId: string): Promise<void> {
+    try {
+      const [deletedRecord] = await db
+        .delete(userAddresses)
+        .where(
+          and(
+            eq(userAddresses.id, addressId),
+            eq(userAddresses.userId, userId),
+          ),
+        )
+        .returning();
+
+      if (!deletedRecord) {
+        throw new Error("Address record not found or access restricted");
+      }
+
+      logger.info("users-service", `Address vector terminated smoothly`, {
+        userId,
+        addressId,
+      });
+    } catch (error: any) {
+      logger.error(
+        "users-service",
+        `Failed to purge destination vector from active ledger`,
+        { userId, addressId, error: error.message },
+      );
+      throw error;
+    }
+  }
+
+  /**
+   * Регистрация push-токена устройства с превентивной защитой от дублирования
+   */
+  async registerDeviceToken(userId: string, token: string, os: string) {
+    try {
+      // Ищем, не привязан ли уже точно такой же токен к этому пользователю
+      const [existingToken] = await db
+        .select()
+        .from(deviceTokens)
+        .where(
+          and(eq(deviceTokens.userId, userId), eq(deviceTokens.token, token)),
+        )
+        .limit(1);
+
+      if (existingToken) {
+        logger.info(
+          "users-service",
+          `Device push token link leasing valid. Registration skipped`,
+          { userId },
+        );
+        return existingToken;
+      }
+
+      const [insertedToken] = await db
+        .insert(deviceTokens)
+        .values({
+          userId,
+          token,
+          os,
+        })
+        .returning();
+
+      logger.info(
+        "users-service",
+        `New device destination push token wired to user session`,
+        { userId, tokenId: insertedToken.id },
+      );
+      return insertedToken;
+    } catch (error: any) {
+      logger.error(
+        "users-service",
+        `Failed to intercept and write device notification channel registry`,
+        { userId, error: error.message },
+      );
+      throw error;
+    }
   }
 }
 
