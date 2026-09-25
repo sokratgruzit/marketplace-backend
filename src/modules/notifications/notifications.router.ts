@@ -1,14 +1,18 @@
 import { Router } from "express";
 import { notificationsController } from "./notifications.controller";
 import { authenticateJWT } from "../../shared/auth.middleware";
+import { authorizeSSE } from "../../shared/auth-sse.middleware";
 import { authorizeRoles } from "../../shared/role.middleware";
 
 const router = Router();
 
-// Customer endpoint: Retrieve personal notification logs for the In-App Center
+// [ROUTE 06] Открытие долгоживущего SSE-канала для браузерных пушей реального времени
+router.get("/stream", authorizeSSE, notificationsController.stream);
+
+// [ROUTE 30] Customer endpoint: Retrieve personal notification logs for the In-App Center
 router.get("/my", authenticateJWT, notificationsController.getMyNotifications);
 
-// Administrative endpoint: Inspect notification audit trail for any specific user
+// [ROUTE 31] Administrative endpoint: Inspect notification audit trail for any specific user
 router.get(
   "/user/:targetUserId",
   authenticateJWT,
