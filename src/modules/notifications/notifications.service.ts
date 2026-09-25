@@ -1,23 +1,25 @@
+import { eq } from "drizzle-orm"; // Исправлено: Импорт перенесен на самый верх
 import { db } from "../../config/database";
+import { redisConnection } from "../../config/redis"; // Исправлено: Импортируем строго из конфига редиса
 import { notificationLogs } from "./notifications.schema";
-import { logger } from "../../shared/logger";
+import { logger } from "../../shared/logger"; // Твой AppLogger
 import nodemailer from "nodemailer";
 
 export interface SendNotificationInput {
   userId: string;
-  channel: "email" | "push" | "sms";
-  recipient: string; // email, phone number, or device push token
+  channel: "email" | "push" | "sms" | "browser"; // Расширено каналом browser под MVP
+  recipient: string; // email, номер телефона, девайс-токен или 'online_session'
   title: string;
   body: string;
-  referenceId?: string;
+  referenceId?: string | null; // Разрешаем null для консистентности со схемой СУБД
 }
 
 export class NotificationsService {
   /**
-   * Internal low-level driver to persist and route any notification payload
+   * Внутренний низкоуровневый движок для логирования и маршрутизации уведомлений
    */
   private async send(input: SendNotificationInput): Promise<any> {
-    // 1. Create a pending notification audit record in the database
+    // 1. Создаем запись лога аудита в БД со статусом pending (Страховка доставки)
     const [logRecord] = await db
       .insert(notificationLogs)
       .values({
@@ -32,8 +34,23 @@ export class NotificationsService {
       .returning();
 
     try {
-      // 2. Simulate branching external provider integration API calls
+      // 2. Маршрутизация по целевым транспортным шлюзам внешних провайдеров или в Pub/Sub
       switch (input.channel) {
+        case "browser":
+          // ПРОДАКШЕН-СТАНДАРТ: Публикуем событие в Redis Pub/Sub канал конкретного пользователя
+          const pubSubMessage = JSON.stringify({
+            id: logRecord.id,
+            title: input.title,
+            body: input.body,
+            referenceId: input.referenceId || null,
+          });
+
+          await redisConnection.publish(
+            `notifications:${input.userId}`,
+            pubSubMessage,
+          );
+          break;
+
         case "email":
           await this.simulateEmailProvider(
             input.recipient,
@@ -41,6 +58,7 @@ export class NotificationsService {
             input.body,
           );
           break;
+
         case "push":
           await this.simulatePushProvider(
             input.recipient,
@@ -48,16 +66,18 @@ export class NotificationsService {
             input.body,
           );
           break;
+
         case "sms":
           await this.simulateSmsProvider(input.recipient, input.body);
           break;
+
         default:
           throw new Error(
             `Unsupported notification channel provider: '${input.channel}'`,
           );
       }
 
-      // 3. Mark as successfully delivered upon smooth provider resolution
+      // 3. Обновляем статус лога в СУБД на 'sent' после успешного прохождения шлюза
       const [successLog] = await db
         .update(notificationLogs)
         .set({
@@ -69,7 +89,7 @@ export class NotificationsService {
 
       logger.info(
         "notifications-service",
-        "Notification successfully dispatched and confirmed",
+        "Notification successfully processed through channel pipeline",
         {
           logId: successLog.id,
           channel: input.channel,
@@ -89,18 +109,36 @@ export class NotificationsService {
         },
       );
 
-      // 4. Persist clear diagnostics error message to table logs for background outbox retry visibility
-      const [failedLog] = await db
+      // 4. Фиксируем диагностику сбоя в базу для видимости в Outbox-Retry
+      await db
         .update(notificationLogs)
         .set({
           status: "failed",
           errorMessage: error.message,
         })
-        .where(eq(notificationLogs.id, logRecord.id))
-        .returning();
+        .where(eq(notificationLogs.id, logRecord.id));
 
       throw error;
     }
+  }
+
+  /**
+   * Публичный высокоуровневый метод отправки Живых браузерных пушей (SSE канал)
+   */
+  async sendBrowserPush(
+    userId: string,
+    title: string,
+    body: string,
+    referenceId?: string | null,
+  ): Promise<void> {
+    await this.send({
+      userId,
+      channel: "browser",
+      recipient: "online_session",
+      title,
+      body,
+      referenceId,
+    });
   }
 
   /**
@@ -111,7 +149,7 @@ export class NotificationsService {
     email: string,
     title: string,
     body: string,
-    referenceId?: string,
+    referenceId?: string | null,
   ): Promise<void> {
     await this.send({
       userId,
@@ -131,7 +169,7 @@ export class NotificationsService {
     deviceToken: string,
     title: string,
     body: string,
-    referenceId?: string,
+    referenceId?: string | null,
   ): Promise<void> {
     await this.send({
       userId,
@@ -150,7 +188,7 @@ export class NotificationsService {
     userId: string,
     phoneNumber: string,
     body: string,
-    referenceId?: string,
+    referenceId?: string | null,
   ): Promise<void> {
     await this.send({
       userId,
@@ -216,5 +254,4 @@ export class NotificationsService {
   }
 }
 
-import { eq } from "drizzle-orm"; // Imported for exact ID filtering in updates
 export const notificationsService = new NotificationsService();
