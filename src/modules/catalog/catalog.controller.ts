@@ -58,7 +58,6 @@ export class CatalogController {
       return res.status(500).json({ error: "Internal server error" });
     }
   }
-
   /**
    * HTTP-обработчик создания товара (Только для роли 'vendor')
    */
@@ -98,12 +97,9 @@ export class CatalogController {
       }
 
       if (typeof price !== "number" || price <= 0 || !Number.isInteger(price)) {
-        return res
-          .status(400)
-          .json({
-            error:
-              "Invalid price: must be a positive integer (in cents/kopecks)",
-          });
+        return res.status(400).json({
+          error: "Invalid price: must be a positive integer (in cents/kopecks)",
+        });
       }
 
       // 2. Вызываем сервис, передавая vendorId из JWT-токена и все новые логистические поля
@@ -130,13 +126,25 @@ export class CatalogController {
   }
 
   /**
-   * HTTP-обработчик получения всех товаров (Публичный)
+   * HTTP-обработчик получения всех товаров (Публичный с пагинацией и фильтрами)
    */
   async getAllProducts(req: Request, res: Response): Promise<any> {
     try {
-      const { categoryId } = req.query;
-      const result = await catalogService.getAllProducts(categoryId as string);
-      return res.status(200).json(result);
+      const { categoryId, page, limit, onlyAvailable } = req.query;
+
+      // Приведение query-параметров к строгим типам продакшн-контекста
+      const result = await catalogService.getAllProducts({
+        categoryId: categoryId as string,
+        page: page ? Number(page) : undefined,
+        limit: limit ? Number(limit) : undefined,
+        onlyAvailable: onlyAvailable === "true" || onlyAvailable === "1",
+      });
+
+      return res.status(200).json({
+        success: true,
+        data: result.items,
+        meta: result.meta,
+      });
     } catch (error: any) {
       logger.error("catalog-controller", "Failed to fetch products", {
         error: error.message,

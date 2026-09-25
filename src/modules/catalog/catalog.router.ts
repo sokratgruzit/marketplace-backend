@@ -11,9 +11,9 @@ router.post("/categories", authenticateJWT, catalogController.createCategory);
 router.get("/categories", catalogController.getAllCategories);
 
 // Создание товара (Только авторизованные продавцы/vendors)
-router.post('/products', authenticateJWT, catalogController.createProduct);
+router.post("/products", authenticateJWT, catalogController.createProduct);
 
 // Получение списка всех товаров (Публичный роут с фильтрацией по query параметрам)
-router.get('/products', catalogController.getAllProducts);
+router.get("/products", catalogController.getAllProducts);
 
 export const catalogRouter = router;

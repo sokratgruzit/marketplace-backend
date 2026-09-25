@@ -11,6 +11,7 @@ import { inventoryRouter } from "./modules/inventory/inventory.router";
 import { ordersRouter } from "./modules/orders/orders.router";
 import { billingRouter } from "./modules/billing/billing.router";
 import { notificationsRouter } from "./modules/notifications/notifications.router";
+import { storageRouter } from "./shared/adapters/storage/storage.router";
 
 import { initCartEvents } from "./modules/cart/cart.events";
 import { initNotificationsEvents } from "./modules/notifications/notifications.events";
@@ -35,6 +36,7 @@ app.use("/api/orders", ordersRouter);
 app.use("/api/inventory", inventoryRouter);
 app.use("/api/billing", billingRouter);
 app.use("/api/notifications", notificationsRouter);
+app.use("/api/storage", storageRouter);
 
 // 1. Стандартный Health Check [ROUTE 25]
 app.get("/health", (req: Request, res: Response) => {

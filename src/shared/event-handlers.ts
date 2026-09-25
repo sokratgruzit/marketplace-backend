@@ -10,6 +10,7 @@ import {
 } from "../modules/billing/billing.schema";
 import { ordersService } from "../modules/orders/orders.service";
 import { inventoryService } from "../modules/inventory/inventory.service";
+import { catalogService } from "../modules/catalog/catalog.service"; // ИМПОРТ СЕРВИСА КАТАЛОГА
 import { eq } from "drizzle-orm";
 import { db } from "../config/database";
 import { logger } from "./logger";
@@ -192,7 +193,6 @@ export function initGlobalEventHandlers(): void {
         );
         return;
       }
-
       const splitsRecords = await db
         .select()
         .from(vendorInvoiceSplits)
@@ -261,6 +261,23 @@ export function initGlobalEventHandlers(): void {
         "Escrow balance release sequence completed for all order vendors and platform logistics/commission pools",
         { orderId, shippingAmount, commissionAmount },
       );
+    },
+  );
+
+  // СИНХРОНИЗАЦИЯ КАТАЛОГА: Слушаем обновление остатков на складе и обновляем кэш в products
+  eventBus.subscribe(
+    "inventory.stock_updated",
+    async (event: IntegrationEvent) => {
+      const { productId, availableStock } = event.payload;
+
+      logger.info(
+        "catalog-handlers",
+        `Intercepted inventory.stock_updated event from transport mesh. Syncing visual availability...`,
+        { productId, availableStock },
+      );
+
+      // Без локального try/catch — падение прокидывается наружу для Retry в BullMQ
+      await catalogService.updateCachedStock(productId, availableStock);
     },
   );
 

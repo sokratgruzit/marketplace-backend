@@ -1,9 +1,9 @@
-import { eq } from "drizzle-orm";
+import { eq, and, gt, sql } from "drizzle-orm"; // ДОБАВЛЕНЫ ИМПОРТЫ ОПЕРАТОРОВ ДЛЯ ФИЛЬТРОВ И КУНТЕРОВ
 import { db } from "../../config/database";
 import { categories, products } from "./catalog.schema";
 import { logger } from "../../shared/logger";
 import { eventBus } from "../../shared/event-bus";
-import { slugify } from "../../shared/utils/slugify"; // <-- Наш чистый импорт из утилит
+import { slugify } from "../../shared/utils/slugify";
 
 export class CatalogService {
   /**
@@ -12,7 +12,7 @@ export class CatalogService {
   async createCategory(
     name: string,
     parentId: string | null = null,
-    description: string | null = null, // <-- Добавляем описание аргументом
+    description: string | null = null,
   ) {
     // 1. Проверяем, существует ли уже категория с таким именем
     const [existingCategory] = await db
@@ -73,8 +73,8 @@ export class CatalogService {
       .values({
         name,
         parentId,
-        slug: finalSlug, // <-- Сохраняем сгенерированный слаг
-        description, // <-- Сохраняем описание
+        slug: finalSlug,
+        description,
       })
       .returning();
 
@@ -102,7 +102,6 @@ export class CatalogService {
     categoryId: string | null = null,
     description: string | null = null,
     mainImage: string | null = null,
-    // ДОБАВЛЯЕМ ОБЯЗАТЕЛЬНЫЕ ГАБАРИТЫ ТОВАРА
     weight: number = 0,
     length: number = 0,
     width: number = 0,
@@ -135,12 +134,12 @@ export class CatalogService {
       .values({
         vendorId,
         title,
-        price, // Цена должна приходить в копейках/центах (integer)
+        price,
         categoryId,
         description,
         mainImage,
-        slug: finalSlug, // <-- Сохраняем сгенерированный слаг товара
-        weight, // <-- Физические параметры для Яндекса
+        slug: finalSlug,
+        weight,
         length,
         width,
         height,
@@ -162,18 +161,125 @@ export class CatalogService {
 
     return newProduct;
   }
-
   /**
-   * Получение списка всех товаров маркетплейса (с фильтрацией по категории, если передана)
+   * Получение списка всех товаров маркетплейса с пагинацией и фильтрацией по остаткам
    */
-  async getAllProducts(categoryId?: string) {
-    if (categoryId) {
-      return db
+  async getAllProducts(options: {
+    categoryId?: string;
+    page?: number;
+    limit?: number;
+    onlyAvailable?: boolean;
+  }) {
+    const page = Math.max(1, options.page || 1);
+    const limit = Math.max(1, Math.min(100, options.limit || 20));
+    const offset = (page - 1) * limit;
+    const onlyAvailable = options.onlyAvailable ?? false;
+
+    try {
+      // 1. Динамическая сборка условий фильтрации через dsl-операторы Drizzle
+      const whereConditions: any[] = [];
+
+      if (options.categoryId) {
+        whereConditions.push(eq(products.categoryId, options.categoryId));
+      }
+
+      if (onlyAvailable) {
+        whereConditions.push(gt(products.availableStock, 0));
+      }
+
+      const finalWhereClause =
+        whereConditions.length > 0 ? and(...whereConditions) : undefined;
+
+      // 2. Атомарный подсчет общего количества записей (Total Count) под заданные фильтры
+      const [countResult] = await db
+        .select({ count: sql<number>`count(*)::int` })
+        .from(products)
+        .where(finalWhereClause);
+
+      const total = countResult?.count || 0;
+
+      // 3. Выборка среза данных с применением смещения и лимитов страниц
+      const items = await db
         .select()
         .from(products)
-        .where(eq(products.categoryId, categoryId));
+        .where(finalWhereClause)
+        .limit(limit)
+        .offset(offset)
+        .orderBy(products.createdAt);
+
+      const totalPages = Math.ceil(total / limit);
+
+      logger.info(
+        "catalog-service",
+        "Paginated product catalog slice fetched successfully",
+        {
+          page,
+          limit,
+          total,
+          totalPages,
+        },
+      );
+
+      return {
+        items,
+        meta: {
+          total,
+          page,
+          limit,
+          totalPages,
+        },
+      };
+    } catch (error: any) {
+      logger.error(
+        "catalog-service",
+        "Failed to retrieve paginated catalog data slice",
+        {
+          error: error.message,
+        },
+      );
+      throw error;
     }
-    return db.select().from(products);
+  }
+
+  /**
+   * Асинхронная синхронизация доступных остатков на витрине каталога.
+   * Вызывается при перехвате интеграционного события склада 'inventory.stock_updated'.
+   */
+  async updateCachedStock(
+    productId: string,
+    availableStock: number,
+  ): Promise<void> {
+    try {
+      const [updatedProduct] = await db
+        .update(products)
+        .set({
+          availableStock: Math.max(0, availableStock),
+          updatedAt: new Date(),
+        })
+        .where(eq(products.id, productId))
+        .returning();
+
+      if (!updatedProduct) {
+        logger.warn(
+          "catalog-service",
+          `Stock synchronization ignored: product record with ID '${productId}' not found in catalog`,
+        );
+        return;
+      }
+
+      logger.info(
+        "catalog-service",
+        `Catalog cache stock successfully synchronized for product`,
+        { productId, availableStock: updatedProduct.availableStock },
+      );
+    } catch (error: any) {
+      logger.error(
+        "catalog-service",
+        `Failed to synchronize catalog cache stock level`,
+        { productId, error: error.message },
+      );
+      throw error;
+    }
   }
 }
 
