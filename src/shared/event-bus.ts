@@ -13,7 +13,6 @@ export interface IntegrationEvent {
   payload: any;
 }
 
-// Имя нашей изолированной глобальной очереди событий в Redis
 export const INTEGRATION_EVENTS_QUEUE_NAME = "shared-integration-events-queue";
 
 class EventBus {
@@ -23,20 +22,21 @@ class EventBus {
     string,
     ((event: IntegrationEvent) => Promise<void>)[]
   > = new Map();
-  private static instance: EventBus;
+  private outboxTimer: NodeJS.Timeout | null = null;
+  private static instance: EventBus | null = null;
 
   private constructor() {
     // 1. Инициализируем очередь BullMQ для мгновенной фиксации событий в Redis
     this.queue = new Queue<IntegrationEvent>(INTEGRATION_EVENTS_QUEUE_NAME, {
       connection: redisConnection,
       defaultJobOptions: {
-        attempts: 3, // Retry policy при сбоях сети/инфраструктуры
+        attempts: 3,
         backoff: {
           type: "exponential",
-          delay: 2000, // 2с, 4с, 8с...
+          delay: 2000,
         },
-        removeOnComplete: true, // Чистим память Redis после успеха
-        removeOnFail: false, // Сохраняем логи сбоев в Redis для аудита
+        removeOnComplete: true,
+        removeOnFail: false,
       },
     });
 
@@ -66,7 +66,6 @@ class EventBus {
     const eventTimestamp = new Date().toISOString();
 
     try {
-      // Шаг 1: Персистентная запись в таблицу shared.outbox_events (Страховка для надежности)
       await db.insert(outboxEvents).values({
         id: eventId,
         module,
@@ -83,7 +82,6 @@ class EventBus {
         { eventId, eventName },
       );
 
-      // Шаг 2: МГНОВЕННЫЙ АСИНХРОННЫЙ ХАЙВЕЙ — скидываем событие в Redis
       const event: IntegrationEvent = {
         id: eventId,
         module,
@@ -93,7 +91,7 @@ class EventBus {
       };
 
       await this.queue.add(`event-${eventName}-${eventId}`, event, {
-        jobId: eventId, // Сквозной ID для исключения дубликатов при повторной обработке
+        jobId: eventId,
       });
 
       logger.info(
@@ -140,7 +138,6 @@ class EventBus {
         const registeredHandlers = this.handlers.get(event.eventName);
 
         if (!registeredHandlers || registeredHandlers.length === 0) {
-          // Если обработчиков нет — просто закрываем задачу
           await db
             .update(outboxEvents)
             .set({ status: "processed", processedAt: new Date() })
@@ -154,12 +151,10 @@ class EventBus {
           { eventId: event.id, name: event.eventName },
         );
 
-        // Итерируемся по зарегистрированным функциям модулей в фоне
         for (const handler of registeredHandlers) {
           try {
             await handler(event);
 
-            // При успешной обработке переводим статус строки в базе в 'processed'
             await db
               .update(outboxEvents)
               .set({
@@ -174,7 +169,6 @@ class EventBus {
               { eventId: event.id, error: err.message },
             );
 
-            // При ошибке обновляем статус на failed и наращиваем попытки для Retry-политики
             await db
               .update(outboxEvents)
               .set({
@@ -183,11 +177,11 @@ class EventBus {
               })
               .where(eq(outboxEvents.id, event.id));
 
-            throw err; // Кидаем ошибку воркеру BullMQ, чтобы он сделал повторную попытку через Redis
+            throw err;
           }
         }
       },
-      { connection: redisConnection, concurrency: 5 }, // Ограничиваем конкурентность, защищая пулер СУБД
+      { connection: redisConnection, concurrency: 5 },
     );
 
     this.worker.on("failed", (job, error) => {
@@ -203,13 +197,11 @@ class EventBus {
   }
 
   /**
-   * Аварийный фоновый воркер. В продакшене просыпается редко (раз в 30 минут),
-   * чтобы найти зависшие из-за сбоев сети строки в PostgreSQL и довыстрелить их в Redis.
+   * Аварийный фоновый воркер опроса PostgreSQL
    */
   private startOutboxWorker(): void {
-    setInterval(async () => {
+    this.outboxTimer = setInterval(async () => {
       try {
-        // Мимолётный селект SKIP LOCKED: забираем пачку и СРАЗУ закрываем транзакцию
         const recordsToProcess = await db.transaction(async (tx) => {
           const rows = await tx
             .select()
@@ -250,7 +242,6 @@ class EventBus {
               payload: record.payload,
             };
 
-            // Перевыстреливаем задачу в Redis
             await this.queue.add(
               `event-recovery-${event.eventName}-${event.id}`,
               event,
@@ -281,7 +272,40 @@ class EventBus {
           { error: err.message },
         );
       }
-    }, 1800000); // Редкий интервал в 30 минут для стопроцентной безопасности Supabase
+    }, 1800000);
+
+    // НАШЕ УЛУЧШЕНИЕ: Разрешаем Node.js закрывать процесс, не дожидаясь этого таймера
+    if (this.outboxTimer && typeof this.outboxTimer.unref === "function") {
+      this.outboxTimer.unref();
+    }
+  }
+
+  /**
+   * НАШЕ УЛУЧШЕНИЕ: Публичный метод для полной остановки очередей и воркеров в тестах
+   */
+  public async close(): Promise<void> {
+    logger.info(
+      "shared-event-bus",
+      "Gracefully stopping EventBus infrastructure...",
+    );
+
+    if (this.outboxTimer) {
+      clearInterval(this.outboxTimer);
+    }
+
+    if (this.worker) {
+      await this.worker.close();
+    }
+
+    if (this.queue) {
+      await this.queue.close();
+    }
+
+    EventBus.instance = null;
+    logger.info(
+      "shared-event-bus",
+      "EventBus infrastructure successfully stopped.",
+    );
   }
 }
 

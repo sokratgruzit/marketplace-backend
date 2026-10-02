@@ -1,5 +1,3 @@
-import "dotenv/config";
-import "./modules/saga/saga.worker";
 import express, { Request, Response } from "express";
 import { migrate } from "drizzle-orm/postgres-js/migrator";
 import { db } from "./config/database";
@@ -12,22 +10,23 @@ import { ordersRouter } from "./modules/orders/orders.router";
 import { billingRouter } from "./modules/billing/billing.router";
 import { notificationsRouter } from "./modules/notifications/notifications.router";
 import { storageRouter } from "./shared/adapters/storage/storage.router";
+import { disputesRouter } from "./modules/disputes/disputes.router";
 
 import { initCartEvents } from "./modules/cart/cart.events";
 import { initNotificationsEvents } from "./modules/notifications/notifications.events";
-import { initGlobalEventHandlers } from "./shared/event-handlers"; // Наш глобальный асинхронный координатор Redis
+import { initGlobalEventHandlers } from "./shared/event-handlers";
 
 const app = express();
-const PORT = process.env.PORT || 3000;
 
 app.use(express.json());
 
-// 1. Инициализация независимых фоновых слушателей (Sink Domains)
-initCartEvents();
-initNotificationsEvents();
-
-// 2. Инициализация центрального асинхронного координатора Саги и системных команд модулей через Redis
-initGlobalEventHandlers();
+// АКТИВИРУЕМ ТЯЖЕЛЫЕ ФОНОВЫЕ ШИНЫ СОБЫТИЙ ТОЛЬКО В ПРОДАКШЕНЕ И ДЕВЕЛОПМЕНТЕ
+// В тестах мы будем вызывать их изолированно для исключения утечек сокетов
+if (process.env.NODE_ENV !== "test") {
+  initCartEvents();
+  initNotificationsEvents();
+  initGlobalEventHandlers();
+}
 
 app.use("/api/users", usersRouter);
 app.use("/api/catalog", catalogRouter);
@@ -37,8 +36,8 @@ app.use("/api/inventory", inventoryRouter);
 app.use("/api/billing", billingRouter);
 app.use("/api/notifications", notificationsRouter);
 app.use("/api/storage", storageRouter);
+app.use("/api/disputes", disputesRouter);
 
-// 1. Стандартный Health Check [ROUTE 25]
 app.get("/health", (req: Request, res: Response) => {
   res.json({
     status: "OK",
@@ -47,11 +46,9 @@ app.get("/health", (req: Request, res: Response) => {
   });
 });
 
-// 2. Выделенный роут для ручного запуска миграций через HTTP [ROUTE 26]
 app.post(
   "/admin/migrate",
   async (req: Request, res: Response): Promise<any> => {
-    // Получаем секретный токен из заголовка запроса (защита)
     const adminSecret = req.headers["x-admin-secret"];
     const expectedSecret = process.env.ADMIN_SECRET;
 
@@ -68,7 +65,6 @@ app.post(
         "Manual migration trigger received via HTTP endpoint...",
       );
 
-      // Запускаем накат SQL-файлов
       await migrate(db, { migrationsFolder: "./drizzle" });
 
       logger.info("server", "HTTP migrations successfully applied");
@@ -87,10 +83,4 @@ app.post(
   },
 );
 
-// 3. Чистый, мгновенный старт сервера без задержек на базу данных
-app.listen(PORT, () => {
-  logger.info(
-    "server",
-    `Monolith successfully started on http://localhost:${PORT}`,
-  );
-});
+export { app };
