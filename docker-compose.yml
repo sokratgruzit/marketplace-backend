@@ -1,6 +1,7 @@
 version: "3.8"
 
 services:
+  # ОСНОВНОЙ РЕДИС (РАБОТАЕТ ВСЕГДА: ДЕВ / ПРОД)
   redis:
     image: redis:7.2-alpine
     container_name: shop-modular-redis
@@ -9,6 +10,29 @@ services:
       - "6379:6379"
     volumes:
       - redis_data:/data
+    restart: always
+
+  # ТЕСТОВЫЙ РЕДИС (ЗАПУСКАЕТСЯ ТОЛЬКО ДЛЯ ТЕСТОВ)
+  redis-test:
+    image: redis:7.2-alpine
+    container_name: shop-modular-redis-test
+    profiles: [test] # <-- Изолирует сервис от продакшна
+    command: redis-server --appendonly no
+    ports:
+      - "6380:6379"
+    restart: always
+
+  # ТЕСТОВЫЙ ПОСТГРЕС (ЗАПУСКАЕТСЯ ТОЛЬКО ДЛЯ ТЕСТОВ)
+  postgres-test:
+    image: postgres:15-alpine
+    container_name: shop-modular-postgres-test
+    profiles: [test] # <-- Изолирует сервис от продакшна
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: testpassword
+      POSTGRES_DB: marketplace_test
+    ports:
+      - "5433:5432"
     restart: always
 
 volumes:

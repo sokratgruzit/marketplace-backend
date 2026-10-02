@@ -3,30 +3,30 @@ import { db } from "../../config/database";
 import { redisConnection } from "../../config/redis";
 import { notificationLogs } from "./notifications.schema";
 import { eq, desc, and } from "drizzle-orm";
-import { logger } from "../../shared/logger"; // Твой AppLogger
+import { logger } from "../../shared/logger";
 import Redis from "ioredis";
 
 export class NotificationsController {
-  // Локальный реестр активных сокетов текущего инстанса ноды: userId -> Set вкладок браузера
   private activeStreams: Map<string, Set<Response>> = new Map();
   private redisSubscriber: Redis;
   private isRedisSubscribed: boolean = false;
 
   constructor() {
-    // ПРОДАКШЕН-СТАНДАРТ: Дублируем системное соединение ioredis для выделенного режима Pub/Sub
     this.redisSubscriber = redisConnection.duplicate();
-    this.initRedisMultiplexer();
+
+    // НАШЕ УЛУЧШЕНИЕ: Запрещаем автостарт сокета при импорте в Jest-тестах
+    if (process.env.NODE_ENV !== "test") {
+      this.initRedisMultiplexer();
+    }
   }
 
   /**
    * Инициализация единого Wildcard-подписчика на весь инстанс ноды бэкенда.
-   * Паттерн Мультиплексирования (Multiplexing) полностью устраняет утечки сокетов к Redis.
    */
-  private async initRedisMultiplexer(): Promise<void> {
+  public async initRedisMultiplexer(): Promise<void> {
     if (this.isRedisSubscribed) return;
 
     try {
-      // Подписываемся на паттерн каналов для всех пользователей маркетплейса
       await this.redisSubscriber.psubscribe("notifications:*");
       this.isRedisSubscribed = true;
 
@@ -35,15 +35,13 @@ export class NotificationsController {
         "Global Redis Pub/Sub multiplexer subscription successfully established for notifications context",
       );
 
-      // Перехватываем сообщения из Redis и точечно транслируем в Express-сокеты текущей ноды
       this.redisSubscriber.on("pmessage", (pattern, channel, message) => {
-        // Извлекаем userId из имени канала "notifications:user_uuid"
         const channelParts = channel.split(":");
         const userId = channelParts[1];
         if (!userId) return;
 
         const userSockets = this.activeStreams.get(userId);
-        if (!userSockets || userSockets.size === 0) return; // Пользователь держит сессию на другом инстансе бэкенда
+        if (!userSockets || userSockets.size === 0) return;
 
         logger.info(
           "notifications-controller",
@@ -53,7 +51,6 @@ export class NotificationsController {
 
         const formattedMessage = `data: ${message}\n\n`;
 
-        // Молниеносно выплескиваем буфер во все открытые вкладки браузера данного юзера
         for (const res of userSockets) {
           try {
             res.write(formattedMessage);
@@ -88,7 +85,6 @@ export class NotificationsController {
       return;
     }
 
-    // 1. Выставляем жесткие HTTP-заголовки Server-Sent Events и намертво отключаем прокси-буферизацию Nginx
     res.writeHead(200, {
       "Content-Type": "text/event-stream",
       "Cache-Control": "no-cache, no-transform",
@@ -96,12 +92,10 @@ export class NotificationsController {
       "X-Accel-Buffering": "no",
     });
 
-    // 2. Отправляем стартовое приветственное сообщение для подтверждения успешного соединения
     res.write(
       `data: ${JSON.stringify({ connected: true, timestamp: new Date().toISOString() })}\n\n`,
     );
 
-    // 3. Атомарно регистрируем сокет текущей вкладки в реестр активных сессий ноды
     if (!this.activeStreams.has(userId)) {
       this.activeStreams.set(userId, new Set());
     }
@@ -113,7 +107,6 @@ export class NotificationsController {
       { userId, activeTabsCount: this.activeStreams.get(userId)!.size },
     );
 
-    // 4. Пассивный хук очистки памяти: срабатывает мгновенно при дисконнекте сокета ОС, защищая от Memory Leaks
     const cleanup = () => {
       const userSockets = this.activeStreams.get(userId);
       if (userSockets) {
@@ -213,6 +206,17 @@ export class NotificationsController {
       return res
         .status(500)
         .json({ error: "Internal Server Error", details: error.message });
+    }
+  }
+
+  /**
+   * НАШЕ УЛУЧШЕНИЕ: Публичный метод для принудительного тушения дублированного сокета в тестах
+   */
+  public async close(): Promise<void> {
+    if (this.redisSubscriber) {
+      try {
+        await this.redisSubscriber.quit();
+      } catch (err) {}
     }
   }
 }
