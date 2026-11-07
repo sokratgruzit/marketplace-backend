@@ -15,7 +15,10 @@ export const orders = ordersSchema.table("orders", {
   id: uuid("id").defaultRandom().primaryKey(),
   userId: uuid("user_id").notNull(), // Плоская связь с модулем users
   status: text("status").default("pending").notNull(), // 'pending', 'paid', 'confirmed', 'shipped', 'delivered', 'cancelled'
-  totalPrice: integer("total_price").notNull(), // Сумма всего заказа в центах
+  totalPrice: integer("total_price").notNull(), // Сумма товаров в центах
+  shippingCost: integer("shipping_cost"), // Стоимость доставки Почтой России в центах (заполняется после расчёта Саги)
+  finalAmount: integer("final_amount"), // Итоговая сумма к оплате (totalPrice + shippingCost) в центах
+  invoiceId: uuid("invoice_id"), // Плоская связь с модулем billing (ID выставленного счета)
 
   // ИСПРАВЛЕНИЕ: Изменили тип с text на jsonb для хранения структурированного адреса
   shippingAddress: jsonb("shipping_address").notNull(),

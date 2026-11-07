@@ -1,5 +1,6 @@
 export const OrderStatus = {
   PENDING: "pending",
+  PAYMENT_PENDING: "payment_pending",
   PAID: "paid",
   CONFIRMED: "confirmed",
   SHIPPED: "shipped",

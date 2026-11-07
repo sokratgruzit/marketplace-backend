@@ -1,11 +1,12 @@
 import { logger } from "../../../shared/logger";
+import { convert } from "../../utils/converter"; // Импортируем нашу универсальную утилиту
 
 export interface IShippingPhysicalItem {
   productId: string;
-  weight: number; // в граммах
-  length: number; // в мм
-  width: number; // в мм
-  height: number; // в мм
+  weight: number; // в граммах (остается без изменений, так как Почта РФ принимает граммы)
+  length: number; // в мм (внутренний стандарт бэкенда)
+  width: number; // в мм (внутренний стандарт бэкенда)
+  height: number; // в мм (внутренний стандарт бэкенда)
   isFragile: boolean;
   quantity: number;
 }
@@ -41,52 +42,57 @@ export function generatePochtaRuUrl({
   shippingAddress,
   totalPrice,
 }: IGenerateShippingUrlArgs): string {
-  // 1. Считаем суммарный вес
+  // 1. Считаем суммарный вес (в граммах — полностью устраивает API Почты)
   const totalWeight = items.reduce(
     (sum, item) => sum + item.weight * item.quantity,
     0,
   );
 
-  // 2. Ищем максимальные габариты и хрупкость для коробки
-  let maxLength = 0;
-  let maxWidth = 0;
-  let maxHeight = 0;
+  // 2. Ищем максимальные габариты (в мм) и хрупкость для коробки
+  let maxLengthInMm = 0;
+  let maxWidthInMm = 0;
+  let maxHeightInMm = 0;
   let hasFragileItems = false;
 
   for (const item of items) {
-    if (item.length > maxLength) maxLength = item.length;
-    if (item.width > maxWidth) maxWidth = item.width;
-    if (item.height > maxHeight) maxHeight = item.height;
+    if (item.length > maxLengthInMm) maxLengthInMm = item.length;
+    if (item.width > maxWidthInMm) maxWidthInMm = item.width;
+    if (item.height > maxHeightInMm) maxHeightInMm = item.height;
     if (item.isFragile) hasFragileItems = true;
   }
 
-  // 3. Матчинг packId
+  // Специфический шаг адаптера: Безопасно переводим миллиметры из базы в сантиметры для матчинга packId Почты
+  const maxLength = convert(maxLengthInMm).from("MM").to("CM");
+  const maxWidth = convert(maxWidthInMm).from("MM").to("CM");
+  const maxHeight = convert(maxHeightInMm).from("MM").to("CM");
+
+  // 3. Матчинг packId (теперь сравнение идет корректно: сантиметры с сантиметрами)
   let packId = 10;
   if (
-    maxLength <= 200 &&
-    maxWidth <= 150 &&
-    maxHeight <= 50 &&
+    maxLength <= 20 &&
+    maxWidth <= 15 &&
+    maxHeight <= 5 &&
     totalWeight <= 500
   ) {
     packId = hasFragileItems ? 12 : 11;
   } else if (
-    maxLength <= 300 &&
-    maxWidth <= 200 &&
-    maxHeight <= 150 &&
+    maxLength <= 30 &&
+    maxWidth <= 20 &&
+    maxHeight <= 15 &&
     totalWeight <= 2000
   ) {
     packId = hasFragileItems ? 12 : 10;
   } else if (
-    maxLength <= 400 &&
-    maxWidth <= 300 &&
-    maxHeight <= 200 &&
+    maxLength <= 40 &&
+    maxWidth <= 30 &&
+    maxHeight <= 20 &&
     totalWeight <= 5000
   ) {
     packId = hasFragileItems ? 22 : 20;
   } else if (
-    maxLength <= 600 &&
-    maxWidth <= 400 &&
-    maxHeight <= 400 &&
+    maxLength <= 60 &&
+    maxWidth <= 40 &&
+    maxHeight <= 40 &&
     totalWeight <= 20000
   ) {
     packId = 30;
@@ -94,16 +100,18 @@ export function generatePochtaRuUrl({
     packId = 40;
   }
 
+  console.log("pochta", items);
+
   // 4. Формируем текущую дату (YYYYMMDD) и время (HHMMSS) на момент расчета
   const now = new Date();
   const dateStr = now.toISOString().slice(0, 10).replace(/-/g, ""); // "20260920"
   const timeStr = now.toTimeString().slice(0, 8).replace(/:/g, ""); // "113600"
 
-  // 5. Выдергиваем индексы из структурированных объектов адресов
+  // 5. Выдергиваем индексы из структурированных объектов адресов (Строго ваш оригинал)
   const fromIndex = pickupAddress.postalCode;
   const toIndex = shippingAddress.postalCode;
 
-  // Константы тарифа со скриншота (Посылка стандарт, внутреннее отправление)
+  // Константы тарифа (Посылка стандарт, внутреннее отправление)
   const mailType = 27;
   const mailCtg = 3;
   const directCtg = 1;
@@ -111,8 +119,11 @@ export function generatePochtaRuUrl({
   const service = 59;
   const backTo = fromIndex;
 
-  // 6. Собираем идеальный URL
-  const url = `https://tariff.pochta.ru/v2/calculate/tariff?json&mailtype=${mailType}&mailctg=${mailCtg}&directctg=${directCtg}&weight=${totalWeight}&sumin=${totalPrice}&date=${dateStr}&time=${timeStr}&postmark=${postmark}&service=${service}&pack=${packId}&from=${fromIndex}&to=${toIndex}&return=${backTo}`;
+  // Специфический шаг адаптера: Переводим копейки из базы в рубли, защищая sumin от переполнения лимитов ценности Почты РФ
+  const totalPriceInRubles = convert(totalPrice).from("CENTS").to("RUB");
+
+  // 6. Собираем идеальный URL с трансформированными величинами
+  const url = `https://tariff.pochta.ru/v2/calculate/tariff?json&mailtype=${mailType}&mailctg=${mailCtg}&directctg=${directCtg}&weight=${totalWeight}&sumin=${totalPriceInRubles}&date=${dateStr}&time=${timeStr}&postmark=${postmark}&service=${service}&pack=${packId}&from=${fromIndex}&to=${toIndex}&return=${backTo}`;
 
   logger.info("saga-shipping", "Generated Russian Post tariff URL", {
     fromIndex,

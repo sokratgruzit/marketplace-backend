@@ -16,4 +16,7 @@ router.post("/products", authenticateJWT, catalogController.createProduct);
 // Получение списка всех товаров (Публичный роут с фильтрацией по query параметрам)
 router.get("/products", catalogController.getAllProducts);
 
+// Получение детальной информации о конкретном товаре по его ID (Публичный роут)
+router.get("/products/:id", catalogController.getProductById);
+
 export const catalogRouter = router;

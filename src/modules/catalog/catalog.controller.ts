@@ -130,14 +130,17 @@ export class CatalogController {
    */
   async getAllProducts(req: Request, res: Response): Promise<any> {
     try {
-      const { categoryId, page, limit, onlyAvailable } = req.query;
+      const { categoryId, page, limit, onlyAvailable, title, search } =
+        req.query;
 
-      // Приведение query-параметров к строгим типам продакшн-контекста
+      const targetSearchTitle = (title || search) as string;
+
       const result = await catalogService.getAllProducts({
         categoryId: categoryId as string,
         page: page ? Number(page) : undefined,
         limit: limit ? Number(limit) : undefined,
         onlyAvailable: onlyAvailable === "true" || onlyAvailable === "1",
+        title: targetSearchTitle, // FIXED: Прокинули строку поиска в рабочую версию сервиса
       });
 
       return res.status(200).json({
@@ -149,6 +152,41 @@ export class CatalogController {
       logger.error("catalog-controller", "Failed to fetch products", {
         error: error.message,
       });
+      return res.status(500).json({ error: "Internal server error" });
+    }
+  }
+
+  /**
+   * HTTP-обработчик получения одного товара по его ID (Публичный)
+   */
+  async getProductById(req: Request, res: Response): Promise<any> {
+    try {
+      const productId = req.params.id as string;
+
+      if (!productId) {
+        return res
+          .status(400)
+          .json({ error: "Missing required parameter: id" });
+      }
+
+      const product = await catalogService.getProductById(productId);
+
+      return res.status(200).json({
+        success: true,
+        data: product,
+      });
+    } catch (error: any) {
+      if (error.message === "Product not found") {
+        return res.status(404).json({ error: "Product not found" });
+      }
+      logger.error(
+        "catalog-controller",
+        "Failed to fetch single product details",
+        {
+          productId: req.params.id,
+          error: error.message,
+        },
+      );
       return res.status(500).json({ error: "Internal server error" });
     }
   }

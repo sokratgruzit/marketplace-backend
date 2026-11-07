@@ -20,6 +20,8 @@ export class OrdersController {
         .json({ error: "Unauthorized: User contextual data missing" });
     }
 
+    console.log(items, shippingAddress, pickupAddress);
+
     if (!items || !Array.isArray(items) || items.length === 0) {
       logger.warn(
         "orders-controller",

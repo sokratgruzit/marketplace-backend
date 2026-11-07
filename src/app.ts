@@ -1,4 +1,5 @@
 import express, { Request, Response } from "express";
+import cors from "cors";
 import { migrate } from "drizzle-orm/postgres-js/migrator";
 import { db } from "./config/database";
 import { logger } from "./shared/logger";
@@ -17,6 +18,15 @@ import { initNotificationsEvents } from "./modules/notifications/notifications.e
 import { initGlobalEventHandlers } from "./shared/event-handlers";
 
 const app = express();
+
+app.use(
+  cors({
+    origin: ["http://127.0.0.1:5000", "http://localhost:5000"],
+    methods: ["GET", "POST", "PUT", "DELETE", "PATCH", "OPTIONS"],
+    allowedHeaders: ["Content-Type", "Authorization", "x-admin-secret"],
+    credentials: true,
+  }),
+);
 
 app.use(express.json());
 

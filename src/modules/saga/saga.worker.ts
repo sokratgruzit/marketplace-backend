@@ -297,6 +297,7 @@ function getWorkerInstance(): Worker<OrderSagaPayload> {
               orderId,
               userId: payload.userId,
               amount: finalInvoiceAmount,
+              shippingCost,
               splits,
             });
 
@@ -406,3 +407,4 @@ export async function closeOrderSagaWorker(): Promise<void> {
     );
   }
 }
+getWorkerInstance();

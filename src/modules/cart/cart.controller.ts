@@ -97,6 +97,31 @@ export class CartController {
       return res.status(400).json({ error: error.message });
     }
   }
+
+  /**
+   * HTTP-обработчик полной очистки корзины пользователя (Публичный для авторизованных покупателей)
+   */
+  async clearCart(req: Request, res: Response): Promise<any> {
+    try {
+      const currentUser = req.user;
+
+      if (!currentUser || currentUser.role !== "customer") {
+        return res
+          .status(403)
+          .json({ error: "Access denied: Only customers can clear the cart" });
+      }
+
+      await cartService.clearCart(currentUser.id);
+
+      return res.status(200).json({ success: true });
+    } catch (error: any) {
+      logger.error("cart-controller", "Failed to clear cart", {
+        error: error.message,
+        userId: req.user?.id,
+      });
+      return res.status(500).json({ error: "Internal server error" });
+    }
+  }
 }
 
 export const cartController = new CartController();

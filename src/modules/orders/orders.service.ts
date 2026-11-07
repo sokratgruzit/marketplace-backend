@@ -275,8 +275,7 @@ export class OrdersService {
             );
 
             // 3. Вытаскиваем накопленные Сагой метаданные из JSONB (инвойс)
-            const sagaPayload = associatedSaga.payload as any;
-            const invoiceId = sagaPayload?.invoiceId || null;
+            const invoiceId = existingOrder.invoiceId || null;
 
             // 4. Генерируем веер асинхронных команд отката в Redis
             // Освобождаем складские резервы

@@ -1,111 +1,82 @@
-📋 MARKETPLACE BACKEND CORE SPECIFICATION
-🚀 Hybrid Transactional Saga-Orchestrator Monolith
-💻 SENIOR BACKEND DEVELOPER CONTEXT
 Act as a Senior Backend Developer. I am pasting the complete context, architecture, domain isolation parameters, and full codebase status of a Node.js marketplace monolith we have been building step-by-step and recently refactored into a Hybrid Transactional Saga-Orchestrator pattern. Analyze this snapshot to seamlessly continue the development from this exact point. Do not refactor existing structures unless explicitly asked.
 
-1. 🛠️ TECH STACK, POLICIES & CORE ARCHITECTURAL PATTERNS
-   • Runtime Engine
-   • Node.js utilizing native ESM modules ("type": "module" in package.json).
-   • Language Layer
-   • TypeScript operating strictly under standard guidelines. Compiler configurations: "moduleResolution": "Bundler", "target": "ES2022".
-   • Web Framework
-   • Express.js configured strictly for high-performance JSON API routing via asynchronous endpoints.
-   • Database & Database Drivers
-   • Supabase (PostgreSQL) interfaced through Drizzle ORM using the standalone postgres-js client pool.
-   • Configuration Rule: Engine properties utilize { prepare: false } parameters to protect connection pool stability during high-throughput transactional session pooling.
-   • Distributed Task Engine
-   • Redis (version 7.2-alpine) running inside Docker isolation, routing via core port 6379. Persistence strategy enforces strict recovery using the --appendonly yes configuration layer.
-   • Task Queue & Pipeline Supervisor
-   • BullMQ paired with ioredis layers inside the system application structure. Configured strictly with { concurrency: 1 } guarantees to preserve strict sequential FIFO queue orchestration across distributed steps.
-   • Architectural Model (Hybrid Transactional Saga)
-   • The platform isolates complex operations inside a stateful Saga Orchestrator Pattern to ensure strict eventual consistency across multiple steps (Checkout/Payment workflow loops).
-   • Reliability Mechanism: Every processing block writes atomic workflow milestones into the central shared.saga_processes table inside native module transactions.
-   • Performance Mechanism: Following active database transaction commits, services submit an asynchronous event index (Saga UUID token) down to Redis/BullMQ nodes. This awakens background processors with zero runtime latency while completely neutralizing dangerous raw HTTP race conditions.
-   • Module Isolation (Strict System Constraints)
-   • The solution enforces rigid domain boundaries as a Modular Monolith. Codebase domains (users, catalog, cart, orders, billing, inventory, notifications, saga) maintain isolation on code directories and relational database levels.
-   • Data Consistency Policy: Modules NEVER reference structural entities or foreign data tables across direct import borders. Shared records bridge domains solely through flat type bindings (e.g., standard vendor_id or product_id columns declared as flat UUID formats with zero structural foreign key chains). Inter-module interactions occur strictly via explicit system command adapters governed by the Saga manager.
-   • Financial Precision Policy
-   • Every entry monitoring user balances, item catalogs, structural price parameters, and micro-ledgers handles financial values purely as solid Integers mapping fractional values (cents/kopecks). The structure bans floating-point definitions to ensure absolute data precision.
-   • Concurrency Collision Shielding
-   • State changes handling dynamic stock changes, safe escrow updates, or active ledger deductions implement rigid row-level database table locks (FOR UPDATE) wrapped in atomic system operations to block race condition variables or inventory leakage.
-   • System Language Decoupling
-   • All system infrastructure elements (including exceptions, profiling statements, metrics trackers, data definitions, and technical endpoint replies) are developed purely in English.
-2. 🗄️ DATABASE ARCHITECTURE (SUPABASE PHYSICAL SCHEMAS & ENTITIES)
-   The multi-tenant system builds separate namespace schemas to prevent structural entity coupling:
-   🌐 Schema: shared — System Infrastructure Components
-   • outbox_events ➔ Tracks event records for eventual consistent publication loops.
-   • id | module | event_name | payload | status | attempts | created_at | processed_at
-   • saga_processes ➔ Central tracking state engine monitoring active workflows.
-   • id | order_id | status | current_step | payload | error_log | created_at | updated_at
-   👥 Schema: users — Authentication & Profile Entities
-   • users ➔ Profile records tracking platform participants and vendor configurations.
-   • id | email | password_hash | name | role | avatar_url | description | password_reset_token | password_reset_expires_at | created_at | updated_at
-   • device_tokens ➔ Mobile and desktop push endpoints indexed by operating environment tags.
-   • id | user_id | token | os | created_at
-   • user_addresses ➔ [NEW] Highly structured localized user addresses built for direct mapping with official parcel handlers.
-   • id | user_id | title | postal_code | country | region | city | street | house | flat | formatted_address | is_default | created_at | updated_at
-   📦 Schema: catalog — Product Matrix Data
-   • categories ➔ Structural hierarchy nodes maintaining taxonomies.
-   • id | name | slug | description | parent_id | created_at
-   • products ➔ Store inventories recording spatial indicators and cached inventory indicators.
-   • id | vendor_id | category_id | title | slug | description | price | main_image | weight | length | width | height | available_stock | created_at | updated_at
-   🛒 Schema: cart — Live Session Caching
-   • (Maintains modular database entities monitoring real-time active customer checkout selection caches)
-   📋 Schema: orders — Historical Record Data
-   • (Preserves structural metadata headers alongside point-in-time snapshot snapshots of captured customer sales operations)
-   🏭 Schema: inventory — Warehouse Tracking Pools
-   • inventories ➔ Real-time balance charts containing current quantity counts alongside isolated transaction hold levels.
-   • id | product_id | stock | reserved | created_at | updated_at
-   💳 Schema: billing — Multi-Tier Financial Ledgers
-   • invoices ➔ Explicit billing items mapping purchase tokens to current validation milestones.
-   • id | order_id | user_id | amount | status | created_at | updated_at
-   • transactions ➔ Transaction logs auditing target banking configurations.
-   • id | invoice_id | type | amount | gateway | gateway_transaction_id | status | created_at
-   • vendor_balances ➔ Main settlement nodes handling double-entry calculations for escrow allocations.
-   • id | vendor_id | balance | held_balance | created_at | updated_at
-   • platform_balances ➔ [NEW] Highly isolated micro-ledgers splitting delivery tariffs from core commission splits.
-   • id | shipping_balance | commission_balance | created_at | updated_at
-   🔔 Schema: notifications — Communication Target Sinks
-   • notification_logs ➔ Central diagnostics keeping track of transmission dispatches.
-   • id | user_id | channel | recipient | title | body | status | reference_id | error_message | created_at | sent_at
-3. 🔄 COMPLETE INTEGRATION EVENT MESH MATRIX
-   [ users module ] ────► user.registered ───────────────► [ notifications module ]
-   ────► user.password_reset_requested ─► [ notifications module ]
+===============================================================================
 
-[ catalog module ] ──► catalog.product_created ───────► [ inventory module ]
+1. # TECH STACK, POLICIES & CORE ARCHITECTURAL PATTERNS
 
-[ orders module ] ───► order.created ─────────────────► [ sagaService.startOrderSaga ]
-├─► [ cart ] (Purge items)
-├─► [ inventory ] (Stock locks)
-└─► [ billing ] (Invoices)
-───► order.status_updated ('delivered')
-├─► Release net 85% payload split
-├─► Route shippingCost to platform
-└─► Route 15% commission to platform
-───► order.cancelled (Saga Compensation)
-└─► [ notifications ] (Alert emails)
+- Runtime: Node.js (ESM modules via "type": "module" in package.json)
+- Language: TypeScript with strict typing. Compiler options: "moduleResolution": "Bundler", "target": "ES2022"
+- Web Framework: Express.js (strict JSON API, asynchronous endpoints)
+- Database & ORM: Supabase (PostgreSQL) connected via Drizzle ORM and postgres-js driver. Database config uses { prepare: false } to support Supabase Connection Pooler transaction mode stability.
+- Distributed Engine: Redis (7.2-alpine in Docker, port 6379, configured with `--appendonly yes` persistence) as the high-speed engine for async task processing.
+- Task Queue Framework: BullMQ + ioredis integrated into the application layer for state-machine orchestration and atomic task queue execution with { concurrency: 1 } to guarantee strict FIFO processing.
+- Architectural Model (Hybrid Transactional Saga): The system utilizes a Stateful Orchestrator pattern for multi-module distributed transactions (Checkout/Payment loop).
+  - Reliability Layer: All business processes write their current phase to the `shared.saga_processes` table in PostgreSQL inside atomic module transactions.
+  - Performance Layer: Upon DB transaction commit, the application pushes a lightweight trigger (Saga UUID) to Redis/BullMQ to instantly awaken background workers, ensuring zero-latency transitions and complete elimination of HTTP race conditions.
+- Module Isolation (Strict Constraint): The application follows a Modular Monolith architecture. Modules (users, catalog, cart, orders, billing, inventory, notifications, saga) are physically isolated on both the codebase level and database level. Modules DO NOT import schemas or internal tables from each other. Cross-module data consistency is handled exclusively via flat data types (e.g., storing a vendor_id or product_id as a flat UUID column without hard foreign key references) and direct service calls coordinated by the Saga Module.
+- Financial Accuracy Policy: All financial numbers, prices, balances, and invoice amounts are strictly managed as integers representing minimal fractions (cents/kopecks) to eliminate floating-point calculation errors.
+- Concurrency Protection Policy: Internal inventory reservations, escrow wallet allocations, and cash balance drops execute row-level locking statements (FOR UPDATE) inside native atomic database transactions to completely prevent state mutation collisions (Race Conditions / Overselling).
+- Decoupled Language Rule: All database logs, trace configurations, error diagnostic strings, and endpoint feedback templates are preserved strictly in English across all system components.
 
-[ billing module ] ──► billing.invoice_paid ──────────► [ event-handlers.ts ]
-└─► Advance step & trigger BullMQ
+# =============================================================================== 2. DATABASE ARCHITECTURE (SUPABASE PHYSICAL SCHEMAS & ENTITIES)
 
-[ inventory mdle ] ──► inventory.stock*updated ───────► [ catalog event-handler ]
-└─► Sync catalog.products.available_stock
-• EMITTING MODULE: users
-• user.registered ➔ notifications: Asynchronously fires onboarding templates.
-• user.password_reset_requested ➔ notifications: Compiles token verification routes sent via Google SMTP pipelines.
-• EMITTING MODULE: catalog
-• catalog.product_created ➔ inventory: Captured via continuous stream workers. Spawns zeroed volume allocations inside target inventory mappings.
-• EMITTING MODULE: orders
-• order.created ➔ (Natively intercepted. Spawns sagaService.startOrderSaga) ➔ cart: Clears user cart arrays; inventory: Sets volume locks; billing: Compiles invoice documents.
-• order.status_updated [MODIFIED Refactored for Platform Settlements]:
-• billing (event-handlers.ts): Listens for 'delivered' transitions to perform transactional ledger splits. Executes billingService.releaseVendorFunds to route net earnings (85% share) away from escrow right into vendor active balances.
-• billing (event-handlers.ts): Automatically reads the active transaction state to parse carrier data. Routes the exact shippingCost to platform_balances.shipping_balance while transferring the 15% platform split straight to platform_balances.commission_balance.
-• order.cancelled ➔ (Invoked by Saga correction mechanisms) ➔ notifications: Files system failure traces and dispatches notifications via Google SMTP frameworks.
-• EMITTING MODULE: billing
-• billing.invoice_paid ➔ (Natively intercepted. Sets active milestone to PAYMENT_PENDING and schedules a BullMQ pipeline job) ➔ notifications: Distributes tracking receipts; billing (event-handlers.ts): Directs the final stage processing worker to transfer the 15%-deducted balance shares into vendor_balances.held_balance accounts to secure structural updates.
-• EMITTING MODULE: inventory
-• inventory.stock_updated [MODIFIED Refactored for Real-Time Synchronization]:
-• catalog (event-handlers.ts): Listens for adjustments sent down by distribution centers. Synchronizes values inside catalog.products.available_stock asynchronously, providing fast reading layers for frontend consumers without table-join latency or lock delays. 4. 📁 PROJECT DIRECTORY STRUCTURE & REFACTORING BREAKDOWN
+The database uses multiple explicit physical schemas for absolute domain isolation:
+
+- "shared" -> System infrastructure.
+  - `outbox_events` (id, module, event_name, payload, status, attempts, created_at, processed_at)
+  - `saga_processes` (id, order_id, status, current_step, payload, error_log, created_at, updated_at) - stores state machine flow context.
+
+- "users" -> User management profiles and tokens.
+  - `users` (id, email, password_hash, name, role, avatar_url, description, password_reset_token, password_reset_expires_at, created_at, updated_at) - stores vendor profiles, shop descriptions, and avatar URLs.
+  - `device_tokens` (id, user_id, token, os, created_at) - stores mobile/web push tokens mapped to target operating systems.
+  - `user_addresses` (id, user_id, title, postal_code, country, region, city, street, house, flat, formatted_address, is_default, created_at, updated_at) [NEW] - contract-aligned structured addresses mapped directly to the Russian Post adapter.
+
+- "catalog" -> Dynamic categories and products tables tracking vendor ownership.
+  - `categories` (id, name, slug, description, parent_id, created_at)
+  - `products` (id, vendor_id, category_id, title, slug, description, price, main_image, weight, length, width, height, available_stock, created_at, updated_at) - tracks physical dimensions for logistics and caches exact warehouse availability flags.
+
+- "cart" -> Shopping cart items tracking user selections.
+
+- "orders" -> Orders header metadata and historical point-in-time order items tables.
+
+- "inventory" -> Physical stock levels and locked customer reservation arrays.
+  - `inventories` (id, product_id, stock, reserved, created_at, updated_at)
+
+- "billing" -> Escrow balance pools, financial invoices, and transactional audit trails.
+  - `invoices` (id, order_id, user_id, amount, status, created_at, updated_at)
+  - `transactions` (id, invoice_id, type, amount, gateway, gateway_transaction_id, status, created_at) - tracks platform revenue auditing.
+  - `vendor_balances` (id, vendor_id, balance, held_balance, created_at, updated_at) - handles 15% net double-entry balancing escrow pools.
+  - `platform_balances` (id, shipping_balance, commission_balance, created_at, updated_at) [NEW] - micro-ledger tracking separated logistics tariffs and dynamic marketplace commission revenue.
+
+- "notifications" -> Sink domain database logs tracking outbound communication dispatches.
+  - `notification_logs` (id, user_id, channel, recipient, title, body, status, reference_id, error_message, created_at, sent_at)
+
+=============================================================================== 3. COMPLETE INTEGRATION EVENT MESH MATRIX
+===============================================================================
+
+- EMITTING MODULE: users
+  - `user.registered` -> notifications: Dispatches welcome layouts templates asynchronously.
+  - `user.password_reset_requested` -> notifications: Formats secure frontend clickable redirect links and sends via Gmail SMTP.
+
+- EMITTING MODULE: catalog
+  - `catalog.product_created` -> inventory: Intercepted via Redis task stream. Generates a default zero-state stock record inside the inventories table.
+
+- EMITTING MODULE: orders
+  - `order.created` -> (Now natively intercepted. Triggers `sagaService.startOrderSaga`) -> cart: Purges consumer items; inventory: Handles stock locks; billing: Issues invoices.
+  - `order.status_updated` [MODIFIED Refactored for Platform Settlements]:
+    - billing (event-handlers.ts): Intercepts 'delivered' status transitions to trigger micro-transactions. Invokes `billingService.releaseVendorFunds` to move the net 85% payload split from escrow to active vendor balances.
+    - billing (event-handlers.ts): Automatically extracts Russian Post metrics from the Saga state payload. Routes the exact `shippingCost` to `platform_balances.shipping_balance` and the remaining 15% marketplace commission revenue directly into `platform_balances.commission_balance`.
+  - `order.cancelled` -> (Triggered as system compensation by Saga) -> notifications: logs and transmits alert emails to clients via Gmail SMTP.
+
+- EMITTING MODULE: billing
+  - `billing.invoice_paid` -> (Now natively intercepted. Advances step to `PAYMENT_PENDING` and triggers BullMQ task) -> notifications: templates; billing (event-handlers.ts): Triggers the final step 4 worker payload execution, safely routing the 15%-deducted splits to the `vendor_balances.held_balance` pool and confirming the reservation.
+
+- EMITTING MODULE: inventory
+  - `inventory.stock_updated` [MODIFIED Refactored for Real-Time Synchronization]:
+    - catalog (event-handlers.ts): Intercepts active stock delta changes from the warehouse management layer. Atomically updates `catalog.products.available_stock` in the background, allowing the vitrine to render accurate visual availability without blocking DB performance or invoking heavy table joins.
+
+# =============================================================================== 4. PROJECT DIRECTORY STRUCTURE & REFACTORING BREAKDOWN
+
 /marketplace-backend
 ├── /drizzle # Local generated SQL migration files
 ├── docker-compose.yml # Isolated Redis container running with `--appendonly yes` persistence
@@ -120,7 +91,7 @@ Act as a Senior Backend Developer. I am pasting the complete context, architectu
 │ │ │ └── /storage # NEW COMPLETELY ISOLATED CLOUD OBJECT STORAGE FRAMEWORK
 │ │ │ ├── storage.interface.ts # Universal S3-compatible cloud engine contract (uploadFile, deleteFile)
 │ │ │ ├── supabase.adapter.ts # REST-based implementation using native Node.js Web Fetch API and apikey headers
-│ │ │ ├── storage.controller.ts# Validates multipart streams, generates unique UUID filenames, uploads/purges media
+│ │ │ ├── storage.controller.ts # Validates multipart streams, generates unique UUID filenames, uploads/purges media
 │ │ │ └── storage.router.ts # Configures multer memoryStorage (5MB limit), protects endpoints via authenticateJWT
 │ │ ├── auth.middleware.ts # Standard JWT validator injecting req.user
 │ │ ├── role.middleware.ts # Universal Role-Based Access Control middleware (authorizeRoles)
@@ -144,80 +115,88 @@ Act as a Senior Backend Developer. I am pasting the complete context, architectu
 │ ├── /types
 │ │ └── express.d.ts # Request interface extensions
 │ └── app.ts # App entry point importing saga.worker, registering Express routers and starting hooks
-└── package.json / tsconfig.json / .env / drizzle.config.ts 5. 🗺️ GLOBAL HTTP ROUTE MAP
-Route ID Method Endpoint Pathway Target Controller / Action Handler Security / Middleware
-[ROUTE 01] POST /api/users/register usersService.register Public
-[ROUTE 02] POST /api/users/login usersService.login Public
-[ROUTE 03] POST /api/users/forgot-password usersController.forgotPassword Public
-[ROUTE 04] POST /api/users/reset-password usersController.resetPassword Public
-[ROUTE 05] PATCH /api/users/profile usersController.updateProfile Auth
-[ROUTE 06] POST /api/users/addresses usersController.addAddress Auth
-[ROUTE 07] GET /api/users/addresses usersController.getAddresses Auth
-[ROUTE 08] DELETE /api/users/addresses/:id usersController.deleteAddress Auth
-[ROUTE 09] POST /api/users/device-tokens usersController.registerDeviceToken Auth
-[ROUTE 10] POST /api/catalog/categories catalogController.createCategory Auth, Admin
-[ROUTE 11] GET /api/catalog/categories catalogController.getAllCategories Public
-[ROUTE 12] POST /api/catalog/products catalogController.createProduct Auth, Vendor
-[ROUTE 13] GET /api/catalog/products catalogController.getAllProducts Public (Filters: page, limit, onlyAvailable)
-[ROUTE 14] POST /api/cart/items cartController.addItem Auth
-[ROUTE 15] GET /api/cart cartController.getCart Auth
-[ROUTE 16] DELETE /api/cart/items/:productId cartController.removeItem Auth
-[ROUTE 17] POST /api/orders/create ordersController.create Auth
-[ROUTE 18] GET /api/orders ordersController.getAll Auth
-[ROUTE 19] GET /api/orders/:id ordersController.getById Auth
-[ROUTE 20] POST /api/orders/:id/cancel ordersController.cancel Auth
-[ROUTE 21] PATCH /api/orders/:id/status ordersController.changeStatus Auth, Admin
-[ROUTE 22] GET /api/inventory/product/:productId inventoryController.getProductStock Public
-[ROUTE 23] POST /api/inventory/replenish inventoryController.replenish Auth, Vendor / Admin
-[ROUTE 24] PATCH /api/inventory/adjust inventoryController.adjustAbsolute Auth, Vendor / Admin
-[ROUTE 25] POST /api/billing/pay billingController.pay (Triggers processInvoicePayment) Auth
-[ROUTE 26] GET /api/billing/balance billingController.getVendorBalance Auth, Vendor / Admin
-[ROUTE 27] POST /api/billing/payout billingController.requestPayout Auth, Vendor / Admin
-[ROUTE 28] POST /api/storage/upload storageController.upload Auth (Query param: ?folder)
-[ROUTE 29] DELETE /api/storage/delete storageController.delete Auth
-[ROUTE 30] GET /api/notifications/my notificationsController.getMyNotifications Auth
-[ROUTE 31] GET /api/notifications/user/:targetUserId notificationsController.getUserNotificationsAsAdmin Auth, Admin
-[ROUTE 32] GET /health System standard health monitoring validation Public
-[ROUTE 33] POST /admin/migrate Central Drizzle dynamic database migrator loop Security: X-Admin-Secret 6. ⚙️ CURRENT TRANSACTION FLOWS & SAGA CONTEXT STATE MACHINE IMPLEMENTATION
-The background worker task loop saga.worker.ts checks the status data saved in the data layers to direct execution chains while protecting modularity limits:
-• Step 1 — reserve_stock
-• Executes inside an atomic Drizzle database transaction directly managed within the runtime engine of saga.worker.ts.
-• Iterates across elements listed inside the payload.items parameters, issuing specific row locks (FOR UPDATE) on matching inventories domain tables.
-• Validates limits (stock - reserved < requested), modifies system allocations, and commits data updates.
-• Fault Handling: If resources are insufficient, the task catches the exception, updates the transaction status fields to failed/cancelled, stores diagnostic stack strings inside the error_log database column, and routes an isolated orders.cancel_order_command down the Redis layer to clean up global states.
-• Step 2 — issue_invoice
-• Extracts physical object properties (weight indicators, depth measurements, length dimensions, width limits, and fragile indicator checkboxes) to feed structural variables directly into the local parcel processing tool (generatePochtaRuUrl).
-• Issues an async pipeline network call to the official Russian Post endpoint API (tariff.pochta.ru/v2) applying explicit parameter mapping mappings (postmark, service, pack, return) to determine shipping fees using client parameters (postalCode, flat).
-• Adds calculated delivery charges right into the total invoice price definitions (totalPrice + shippingCost).
-• Calculates distribution shares by checking for vendor overrides (item.commissionRate) or reverting to the system fallback baseline parameter of a standard 15% marketplace commission fee (1500 basis points).
-• Publishes a billing.create_invoice_command token via the Redis routing channel to write financial items, keeping the 85% vendor profit split tracked safely inside the vendorInvoiceSplits schema column parameters.
-• Saves compiled calculations into the JSONB data context property field, advances processing status to OrderSagaStep.PAYMENT_PENDING, and updates execution threads.
-• Step 3 — payment_pending
-• Maintains an idle status monitoring state definitions while waiting for user interaction.
-• Wakes up when a call hit against POST /api/billing/invoices/pay changes the record tracking variables to a status value of paid.
-• The billing sub-service emits a standard billing.invoice_paid notice into the fast event routing loop.
-• The microservice engine event controller (event-handlers.ts) catches the record, retrieves the tracking payload data, changes the step value back to PAYMENT_PENDING, and schedules a token back to BullMQ instances.
-• Step 4 — confirmed
-• Background engines activate when receiving data tokens, identifying the presence of the currentStep === OrderSagaStep.PAYMENT_PENDING conditional flag.
-• Dispatches specialized sub-commands (inventory.confirm_reservation_command, billing.hold_vendor_funds_command, orders.update_status_command) down across isolated application nodes using Redis pipelines.
-• Decoupled applications open separate transaction loops to deduct product quantities, move vendor shares into escrow holding accounts (held_balance), and mark the target order record permanently as paid.
-• Saves the main workflow transaction profile status fields to completed / confirmed.
-• Step 5 — escrow_release*&\_platform_settlement [ADDITION]
-• Fires asynchronously outside primary workflows when a parcel transitions its internal tracking values to a status value of delivered. The global management router (event-handlers.ts) listens for the underlying order.status_updated message broadcast.
-• Reviews data variables to spin up billingService.releaseVendorFunds, moving transaction balances (the net 85% share) out of held_balance categories straight to available vendor accounts (balance).
-• To safeguard platform accounting, it inspects the initial setup data properties inside the context data column to pull the precise delivery invoice fee (shippingCost).
-• Applies an atomic operation to route delivery funds right into platform_balances.shipping_balance via releasePlatformShippingFunds, checks net metrics (invoice.amount - shippingCost - totalVendorSplits), and channels the exact 15% marketplace revenue directly to platform_balances.commission_balance using releasePlatformCommissionFunds. 7. 🗺️ STATE OF THE ROADMAP & CURRENT STATUS
-• 🟢 Stock Protection Layer
-• Status: Fully Operational. Automated performance testing matrices against depleted inventories cleanly return expected transaction block failures. The task director stores diagnostic statements into shared.saga_processes.error_log, rolls back system updates, and resets customer order records cleanly to a status value of cancelled.
-• 🟢 Logistics & Shipping Layer
-• Status: Fully Operational. Custom background integration components successfully capture accurate shipping estimates from external API providers, ensuring strict financial precision tracking during multi-vendor invoice distributions.
-• 🟢 Automated Marketplace Monetization
-• Status: Fully Operational. Real-time split tracking processes route commission and shipping balances to protected account categories (platform_balances). This lets vendors submit payment withdrawals through the POST /api/billing/payout path, backed by automated rollback capabilities managed via an asynchronous YooKassa Sandbox gateway engine.
-• 🟢 Real-Time Showcase Synchronizer
-• Status: Fully Operational. An event tracking client reads inventory.stock_updated streams to sync target metrics directly into catalog.products.available_stock asynchronously. This allows client views to query records using single-index pagination query filters (page, limit, onlyAvailable=true) with zero performance trade-offs.
-• 🟢 Cloud Object Storage Framework
-• Status: Fully Operational. Assets processing pipelines are isolated from backend system applications through a standalone IStorageAdapter contract layout. Multer libraries stream files directly into an automated marketplace file space bucket (capped at 5MB limits, checking for valid image MIME paths) via performance-optimized routing paths (/api/storage/upload, /api/storage/delete), mitigating provider lock-in and pre-allocating effortless migration routes to alternative providers.
-• 🟢 Pipeline Performance Status
-• Status: Fully Operational. Communication components migrate message routing pipelines right down into an enterprise Redis setup (shared-integration-events-queue). Local catch suppresses are entirely eliminated, pushing runtime exceptions up to the BullMQ supervisor level to trigger automated, exponential retry back-offs. All type definitions compile with zero warnings or errors.
-• ⏭️ Next Step
-• Status: Ready. System structures are ready to implement new application components or expand structural automated checks.
+└── package.json / tsconfig.json / .env / drizzle.config.ts
+
+# =============================================================================== 5. GLOBAL HTTP ROUTE MAP
+
+- [ROUTE 01] POST /api/users/register | Target: usersService.register
+- [ROUTE 02] POST /api/users/login | Target: usersService.login
+- [ROUTE 03] POST /api/users/forgot-password | Target: usersController.forgotPassword
+- [ROUTE 04] POST /api/users/reset-password | Target: usersController.resetPassword
+- [ROUTE 05] PATCH /api/users/profile | Middleware: Auth | Target: usersController.updateProfile
+- [ROUTE 06] POST /api/users/addresses | Middleware: Auth | Target: usersController.addAddress
+- [ROUTE 07] GET /api/users/addresses | Middleware: Auth | Target: usersController.getAddresses
+- [ROUTE 08] DELETE /api/users/addresses/:id | Middleware: Auth | Target: usersController.deleteAddress
+- [ROUTE 09] POST /api/users/device-tokens | Middleware: Auth | Target: usersController.registerDeviceToken
+- [ROUTE 10] POST /api/catalog/categories | Middleware: Auth, Admin | Target: catalogController.createCategory
+- [ROUTE 11] GET /api/catalog/categories | Target: catalogController.getAllCategories
+- [ROUTE 12] POST /api/catalog/products | Middleware: Auth, Vendor | Target: catalogController.createProduct
+- [ROUTE 13] GET /api/catalog/products | Target: catalogController.getAllProducts (Supports page, limit, onlyAvailable)
+- [ROUTE 14] POST /api/cart/items | Middleware: Auth | Target: cartController.addItem
+- [ROUTE 15] GET /api/cart | Middleware: Auth | Target: cartController.getCart
+- [ROUTE 16] DELETE /api/cart/items/:productId | Middleware: Auth | Target: cartController.removeItem
+- [ROUTE 17] POST /api/orders/create | Middleware: Auth | Target: ordersController.create
+- [ROUTE 18] GET /api/orders | Middleware: Auth | Target: ordersController.getAll
+- [ROUTE 19] GET /api/orders/:id | Middleware: Auth | Target: ordersController.getById
+- [ROUTE 20] POST /api/orders/:id/cancel | Middleware: Auth | Target: ordersController.cancel
+- [ROUTE 21] PATCH /api/orders/:id/status | Middleware: Auth, Admin | Target: ordersController.changeStatus
+- [ROUTE 22] GET /api/inventory/product/:productId | Target: inventoryController.getProductStock
+- [ROUTE 23] POST /api/inventory/replenish | Middleware: Auth, Vendor/Admin | Target: inventoryController.replenish
+- [ROUTE 24] PATCH /api/inventory/adjust | Middleware: Auth, Vendor/Admin | Target: inventoryController.adjustAbsolute
+- [ROUTE 25] POST /api/billing/pay | Middleware: Auth | Target: billingController.pay (Triggers processInvoicePayment)
+- [ROUTE 26] GET /api/billing/balance | Middleware: Auth, Vendor/Admin | Target: billingController.getVendorBalance
+- [ROUTE 27] POST /api/billing/payout | Middleware: Auth, Vendor/Admin | Target: billingController.requestPayout
+- [ROUTE 28] POST /api/storage/upload | Middleware: Auth | Target: storageController.upload (Supports ?folder query)
+- [ROUTE 29] DELETE /api/storage/delete | Middleware: Auth | Target: storageController.delete
+- [ROUTE 30] GET /api/notifications/my | Middleware: Auth | Target: notificationsController.getMyNotifications
+- [ROUTE 31] GET /api/notifications/user/:targetUserId | Middleware: Auth, Admin | Target: notificationsController.getUserNotificationsAsAdmin
+- [ROUTE 32] GET /health | Target: System standard health monitoring validation
+- [ROUTE 33] POST /admin/migrate | Target: Central Drizzle dynamic database migrator loop (Requires X-Admin-Secret)
+
+# =============================================================================== 6. CURRENT TRANSACTION FLOWS & SAGA CONTEXT STATE MACHINE IMPLEMENTATION
+
+The background worker `saga.worker.ts` reads the current process status from the database layer to safely route execution flows under Strict Domain Isolation:
+
+- Step 1 (reserve_stock):
+  - Executed inside a single atomic Drizzle transaction context block directly in `saga.worker.ts`.
+  - It iterates through `payload.items`, executes row-level `FOR UPDATE` locks on the `inventories` schema records.
+  - Manually runs delta verification (`stock - reserved < requested`), safely increments reservation pools, and writes changes.
+  - On lack of stock: catches error, moves saga to `failed`/`cancelled`, dumps message into `error_log`, and dispatches an asynchronous `orders.cancel_order_command` command over Redis to clear the system state.
+
+- Step 2 (issue_invoice):
+  - Dynamically passes structured physical dimensions (weight, length, width, height, fragile flags) to the Russian Post adapter (`generatePochtaRuUrl`).
+  - Executes a background `fetch` to the official Russian Post API (`tariff.pochta.ru/v2`) with strict parameter mapping (`postmark`, `service`, `pack`, `return`) to resolve real-time shipping costs based on the contract-aligned address parameters (`postalCode`, `flat`).
+  - Automatically injects shipping costs into the total transaction value (`totalPrice + shippingCost`).
+  - Calculates multi-vendor financial splits by applying a default 15% marketplace commission (1500 basis points) on the items' baseline price, with fallback capability for product-level dynamic overrides (`item.commissionRate`).
+  - Dispatches an asynchronous `billing.create_invoice_command` command over the Redis EventBus to split and persist the document, storing only the net vendor shares (85%) in `vendorInvoiceSplits`.
+  - Stores calculated financial metrics back into the JSONB context object, updates the saga step to `OrderSagaStep.PAYMENT_PENDING`, and halts.
+
+- Step 3 (payment_pending):
+  - Serves as the idle state awaiting customer checkout interaction.
+  - Reactivated when `POST /api/billing/invoices/pay` updates the invoice status to `paid`.
+  - The decoupled billing service natively publishes a `billing.invoice_paid` event directly into the fast-track Redis EventBus.
+  - The global asynchronous coordinator `event-handlers.ts` intercepts the event, fetches the associated process state, updates the step to `PAYMENT_PENDING`, and pushes the task token back into BullMQ.
+
+- Step 4 (confirmed):
+  - Worker wakes up on confirmation payload, detects `currentStep === OrderSagaStep.PAYMENT_PENDING`.
+  - Dispatches decoupled command streams (`inventory.confirm_reservation_command`, `billing.hold_vendor_funds_command`, `orders.update_status_command`) via the Redis infrastructure.
+  - Microservices execute isolated transactions to process hard stock deductions, balance vendor escrow metrics (`held_balance`), and set the permanent `paid` order state.
+  - Switches saga process status to `completed` / `confirmed`.
+
+- Step 5 (escrow*release*&\_platform_settlement) [ADDITION]:
+  - Triggered out-of-band when a parcel changes its state to `delivered`. The coordinator `event-handlers.ts` intercepts the global `order.status_updated` event.
+  - It reads the underlying invoice splits to execute `billingService.releaseVendorFunds`, moving the net earnings (85%) from `held_balance` directly to the vendor's active, withdrawable `balance`.
+  - To prevent general-pool mixing, it reads the original Saga process payload to extract the exact Russian Post `shippingCost`.
+  - It atomically funnels the logistics fee into `platform_balances.shipping_balance` via `releasePlatformShippingFunds`, and dynamically calculates the delta margin (`invoice.amount - shippingCost - totalVendorSplits`), routing the exact 15% marketplace revenue directly into `platform_balances.commission_balance` via `releasePlatformCommissionFunds`.
+
+# =============================================================================== 7. STATE OF THE ROADMAP & CURRENT STATUS
+
+- Stock Protection Layer: Fully Operational. High-concurrency tests in Postman against a depleted or fully locked stock pool successfully trigger the transaction block error, causing the orchestrator to dump fault logs into `shared.saga_processes.error_log`, automatically rollback execution, and accurately transition the order status to `cancelled`.
+- Logistics & Shipping Layer: Fully Operational. Dynamic integration with the Russian Post API securely parses shipping tariffs in background threads, enforcing 100% financial precision across distributed multi-vendor invoice splits.
+- Automated Marketplace Monetization: Fully Operational. Real-time split auditing securely routes 15% dynamic commission fees and postal tariffs to isolated platform ledger accounts (`platform_balances`), allowing vendors to instantly withdraw accessible funds through a thread-safe `POST /api/billing/payout` pattern backed by an asynchronous YooKassa Sandbox gateway rollback compensation engine.
+- Real-Time Showcase Synchronizer: Fully Operational. A decoupled subscriber listens for `inventory.stock_updated` streams to instantly synchronize `catalog.products.available_stock` in the background. The consumer vitrine completely bypasses heavy DB table-joins, using single-index pagination query filters (`page`, `limit`, `onlyAvailable=true`) with zero performance trade-offs.
+- Cloud Object Storage Framework: Fully Operational. Upload and deletion workflows are fully decoupled from domain layers using an abstract `IStorageAdapter` bridge. Multer buffers file payload streams straight to an automated `marketplace` public bucket (hard-limited to 5MB, strictly enforcing image-only MIME types) via high-performance REST endpoints (`/api/storage/upload`, `/api/storage/delete`), completely mitigating provider lock-in and pre-allocating effortless migration routes to S3-compatible alternatives like Cloud.ru or Yandex Cloud.
+- Pipeline State: The entire decoupled event & command transport layer is migrated to a high-performance Redis Message Broker (`shared-integration-events-queue`). Local catch suppresses are entirely eliminated, pushing runtime exceptions up to the BullMQ supervisor level to trigger automated, exponential retry back-offs. All type definitions compile with zero warnings or errors.
+- Next Step: We are ready to continue with testing or developing the next feature on our roadmap.
+
+Confirm that you have understood the full codebase architecture, directory nodes, database parameters, and the active architectural blocker, and ask me how we should proceed.

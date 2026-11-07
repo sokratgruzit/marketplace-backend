@@ -11,6 +11,7 @@ import {
 import { ordersService } from "../modules/orders/orders.service";
 import { inventoryService } from "../modules/inventory/inventory.service";
 import { catalogService } from "../modules/catalog/catalog.service";
+import { orders } from "../modules/orders/orders.schema";
 import { eq } from "drizzle-orm";
 import { db } from "../config/database";
 import { logger } from "./logger";
@@ -93,13 +94,28 @@ export function initGlobalEventHandlers(): void {
   eventBus.subscribe(
     "billing.create_invoice_command",
     async (event: IntegrationEvent) => {
-      const { orderId, userId, amount, splits } = event.payload;
+      const { orderId, userId, amount, shippingCost, splits } = event.payload;
       logger.info(
         "billing-handlers",
         "Executing billing.create_invoice_command from Redis task stream",
         { orderId, amount },
       );
-      await billingService.createInvoice(orderId, userId, amount, splits);
+
+      const createdInvoice = await billingService.createInvoice(
+        orderId,
+        userId,
+        amount,
+        splits,
+      );
+
+      if (createdInvoice) {
+        await eventBus.publish("billing", "billing.invoice_created", {
+          orderId,
+          invoiceId: createdInvoice.id,
+          shippingCost: shippingCost ?? 0,
+          finalAmount: createdInvoice.amount,
+        });
+      }
     },
   );
 
@@ -156,6 +172,29 @@ export function initGlobalEventHandlers(): void {
         { orderId, reason },
       );
       await ordersService.cancelOrder(orderId, "system_compensation");
+    },
+  );
+
+  // ЗАКАЗЫ: Синхронизируем выставленный счет и стоимость доставки в локальную проекцию заказа
+  eventBus.subscribe(
+    "billing.invoice_created",
+    async (event: IntegrationEvent) => {
+      const { orderId, invoiceId, shippingCost, finalAmount } = event.payload;
+      logger.info(
+        "orders-handlers",
+        "Intercepted billing.invoice_created event from Redis. Updating order financial summary...",
+        { orderId, invoiceId, shippingCost, finalAmount },
+      );
+
+      await db
+        .update(orders)
+        .set({
+          invoiceId,
+          shippingCost,
+          finalAmount,
+          updatedAt: new Date(),
+        })
+        .where(eq(orders.id, orderId));
     },
   );
 

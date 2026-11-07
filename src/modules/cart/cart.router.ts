@@ -8,5 +8,6 @@ const router = Router();
 router.post("/items", authenticateJWT, cartController.addItem);
 router.get("/", authenticateJWT, cartController.getCart);
 router.delete("/items/:productId", authenticateJWT, cartController.removeItem);
+router.delete("/", authenticateJWT, cartController.clearCart);
 
 export const cartRouter = router;

@@ -239,7 +239,7 @@ export class BillingService {
       throw error;
     }
   }
-  
+
   /**
    * Safe and atomic transfer of shipping tariffs to the platform's immutable balance pool
    */

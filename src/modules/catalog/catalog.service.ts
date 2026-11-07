@@ -1,4 +1,4 @@
-import { eq, and, gt, sql } from "drizzle-orm"; // ДОБАВЛЕНЫ ИМПОРТЫ ОПЕРАТОРОВ ДЛЯ ФИЛЬТРОВ И КУНТЕРОВ
+import { eq, and, gt, sql, inArray, ilike } from "drizzle-orm"; // ДОБАВЛЕНЫ ИМПОРТЫ ОПЕРАТОРОВ ДЛЯ ФИЛЬТРОВ И КУНТЕРОВ
 import { db } from "../../config/database";
 import { categories, products } from "./catalog.schema";
 import { logger } from "../../shared/logger";
@@ -169,6 +169,7 @@ export class CatalogService {
     page?: number;
     limit?: number;
     onlyAvailable?: boolean;
+    title?: string;
   }) {
     const page = Math.max(1, options.page || 1);
     const limit = Math.max(1, Math.min(100, options.limit || 20));
@@ -180,7 +181,28 @@ export class CatalogService {
       const whereConditions: any[] = [];
 
       if (options.categoryId) {
-        whereConditions.push(eq(products.categoryId, options.categoryId));
+        const childCategories = await db
+          .select({ id: categories.id })
+          .from(categories)
+          .where(eq(categories.parentId, options.categoryId));
+
+        const targetCategoryIds = [
+          options.categoryId,
+          ...childCategories.map((c) => c.id),
+        ];
+
+        whereConditions.push(inArray(products.categoryId, targetCategoryIds));
+      } else {
+        console.log(
+          "-> SKIP ACTIVE: Category filter block skipped (options.categoryId is falsy)",
+        );
+      }
+
+      // ТЕКСТОВЫЙ ПОИСК ПО НАЗВАНИЮ ТОВАРА
+      if (options.title && options.title.trim() !== "") {
+        whereConditions.push(
+          ilike(products.title, `%${options.title.trim()}%`),
+        );
       }
 
       if (onlyAvailable) {
@@ -206,6 +228,8 @@ export class CatalogService {
         .limit(limit)
         .offset(offset)
         .orderBy(products.createdAt);
+
+      // ==========================================
 
       const totalPages = Math.ceil(total / limit);
 
@@ -276,6 +300,36 @@ export class CatalogService {
       logger.error(
         "catalog-service",
         `Failed to synchronize catalog cache stock level`,
+        { productId, error: error.message },
+      );
+      throw error;
+    }
+  }
+
+  /**
+   * Получение детальной информации о конкретном товаре по его уникальному ID
+   */
+  async getProductById(productId: string) {
+    try {
+      const [product] = await db
+        .select()
+        .from(products)
+        .where(eq(products.id, productId))
+        .limit(1);
+
+      if (!product) {
+        logger.warn(
+          "catalog-service",
+          `Product retrieval failed: record with ID '${productId}' not found in database`,
+        );
+        throw new Error("Product not found");
+      }
+
+      return product;
+    } catch (error: any) {
+      logger.error(
+        "catalog-service",
+        `Failed to retrieve single product details from database`,
         { productId, error: error.message },
       );
       throw error;
