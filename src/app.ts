@@ -19,9 +19,17 @@ import { initGlobalEventHandlers } from "./shared/event-handlers";
 
 const app = express();
 
+const allowedOrigins = [
+  "http://127.0.0.1:5000",
+  "http://localhost:5000",
+  ...(process.env.FRONTEND_URL
+    ? process.env.FRONTEND_URL.split(",").map((url) => url.trim())
+    : []),
+];
+
 app.use(
   cors({
-    origin: ["http://127.0.0.1:5000", "http://localhost:5000"],
+    origin: allowedOrigins,
     methods: ["GET", "POST", "PUT", "DELETE", "PATCH", "OPTIONS"],
     allowedHeaders: ["Content-Type", "Authorization", "x-admin-secret"],
     credentials: true,
