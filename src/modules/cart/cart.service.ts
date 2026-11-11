@@ -5,7 +5,7 @@ import { logger } from "../../shared/logger";
 
 export class CartService {
   /**
-   * Добавить товар в корзину пользователя
+   * Добавить товар в корзину пользователя или изменить его количество на дельту
    */
   async addItem(userId: string, productId: string, quantity: number = 1) {
     const [existingItem] = await db
@@ -18,6 +18,11 @@ export class CartService {
 
     if (existingItem) {
       const newQuantity = existingItem.quantity + quantity;
+
+      if (newQuantity <= 0) {
+        return this.removeItem(userId, productId);
+      }
+
       const [updatedItem] = await db
         .update(cartItems)
         .set({ quantity: newQuantity, updatedAt: new Date() })
@@ -26,9 +31,13 @@ export class CartService {
 
       logger.info(
         "cart-service",
-        `Incremented product ${productId} quantity to ${newQuantity} for user ${userId}`,
+        `Updated product ${productId} quantity to ${newQuantity} for user ${userId}`,
       );
       return updatedItem;
+    }
+
+    if (quantity <= 0) {
+      throw new Error("Quantity must be greater than zero for a new cart item");
     }
 
     const [newItem] = await db

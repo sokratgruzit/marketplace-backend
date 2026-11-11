@@ -1,4 +1,4 @@
-import { eq, and } from "drizzle-orm";
+import { eq, and, desc, inArray } from "drizzle-orm";
 import { db } from "../../config/database";
 import { orders, orderItems } from "./orders.schema";
 import { VALID_ORDER_STATUSES, OrderStatus } from "./orders.types";
@@ -14,6 +14,8 @@ import { sagaProcesses } from "../saga/saga.schema";
 export interface CreateOrderItemInput {
   productId: string;
   vendorId: string;
+  title?: string;
+  mainImage?: string | null;
   price: number; // in cents
   quantity: number;
   weight: number;
@@ -59,6 +61,8 @@ export class OrdersService {
           orderId: insertedOrder.id,
           productId: item.productId,
           vendorId: item.vendorId,
+          productTitle: item.title?.trim() || "Товар",
+          productImage: item.mainImage ?? null,
           price: item.price,
           quantity: item.quantity,
         }));
@@ -115,11 +119,31 @@ export class OrdersService {
    */
   async getUserOrders(userId: string): Promise<any[]> {
     try {
-      return await db
+      const userOrders = await db
         .select()
         .from(orders)
         .where(eq(orders.userId, userId))
-        .orderBy(orders.createdAt);
+        .orderBy(desc(orders.createdAt));
+
+      if (userOrders.length === 0) return [];
+
+      const orderIds = userOrders.map((o) => o.id);
+      const allItems = await db
+        .select()
+        .from(orderItems)
+        .where(inArray(orderItems.orderId, orderIds));
+
+      const itemsByOrderId = new Map<string, any[]>();
+      for (const item of allItems) {
+        const list = itemsByOrderId.get(item.orderId) ?? [];
+        list.push(item);
+        itemsByOrderId.set(item.orderId, list);
+      }
+
+      return userOrders.map((order) => ({
+        ...order,
+        items: itemsByOrderId.get(order.id) ?? [],
+      }));
     } catch (error: any) {
       logger.error("orders-service", "Failed to fetch user orders", {
         error: error.message,

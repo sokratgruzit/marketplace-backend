@@ -36,6 +36,8 @@ export const orderItems = ordersSchema.table("order_items", {
     .notNull(), // Внутренняя связь разрешена
   productId: uuid("product_id").notNull(), // Плоская связь с модулем catalog
   vendorId: uuid("vendor_id").notNull(), // Плоская связь с модулем users (для выплат вендорам)
+  productTitle: text("product_title").default("Товар").notNull(), // Снапшот названия товара на момент покупки
+  productImage: text("product_image"), // Снапшот главного изображения товара на момент покупки
   price: integer("price").notNull(), // Цена за единицу на момент покупки в центах
   quantity: integer("quantity").notNull(), // Количество товара
   createdAt: timestamp("created_at").defaultNow().notNull(),

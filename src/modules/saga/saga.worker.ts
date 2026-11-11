@@ -162,7 +162,12 @@ function getWorkerInstance(): Worker<OrderSagaPayload> {
           );
 
           try {
-            await db.transaction(async (tx) => {
+            const stockUpdates = await db.transaction(async (tx) => {
+              const updates: Array<{
+                productId: string;
+                availableStock: number;
+              }> = [];
+
               for (const item of payload.items) {
                 const [stockRecord] = await tx
                   .select()
@@ -184,15 +189,32 @@ function getWorkerInstance(): Worker<OrderSagaPayload> {
                   );
                 }
 
+                const newReserved = stockRecord.reserved + item.quantity;
+
                 await tx
                   .update(inventories)
                   .set({
-                    reserved: stockRecord.reserved + item.quantity,
+                    reserved: newReserved,
                     updatedAt: new Date(),
                   })
                   .where(eq(inventories.productId, item.productId));
+
+                updates.push({
+                  productId: item.productId,
+                  availableStock: Math.max(0, stockRecord.stock - newReserved),
+                });
               }
+
+              return updates;
             });
+
+            // Синхронизируем проекцию availableStock в catalog.products через EventBus
+            for (const update of stockUpdates) {
+              await eventBus.publish("inventory", "inventory.stock_updated", {
+                productId: update.productId,
+                availableStock: update.availableStock,
+              });
+            }
 
             await db
               .update(sagaProcesses)

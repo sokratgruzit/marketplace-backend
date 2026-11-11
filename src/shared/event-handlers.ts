@@ -90,6 +90,20 @@ export function initGlobalEventHandlers(): void {
     },
   );
 
+  // Склад слушает команду на окончательное списание брони после оплаты заказа
+  eventBus.subscribe(
+    "inventory.confirm_reservation_command",
+    async (event: IntegrationEvent) => {
+      const { productId, quantity } = event.payload;
+      logger.info(
+        "inventory-handlers",
+        "Executing inventory.confirm_reservation_command from Redis task stream",
+        { productId, quantity },
+      );
+      await inventoryService.confirmReservation(productId, quantity);
+    },
+  );
+
   // Биллинг слушает команду на автоматическое выставление счета
   eventBus.subscribe(
     "billing.create_invoice_command",
