@@ -1,5 +1,5 @@
 import { Request, Response } from "express";
-import { storageAdapter } from "./supabase.adapter";
+import { storageAdapter } from "./s3.adapter";
 import { logger } from "../../logger";
 import crypto from "crypto";
 
