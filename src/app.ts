@@ -12,6 +12,7 @@ import { billingRouter } from "./modules/billing/billing.router";
 import { notificationsRouter } from "./modules/notifications/notifications.router";
 import { storageRouter } from "./shared/adapters/storage/storage.router";
 import { disputesRouter } from "./modules/disputes/disputes.router";
+import { monitoringRouter } from "./modules/monitoring/monitoring.router";
 
 import { initCartEvents } from "./modules/cart/cart.events";
 import { initNotificationsEvents } from "./modules/notifications/notifications.events";
@@ -55,6 +56,7 @@ app.use("/api/billing", billingRouter);
 app.use("/api/notifications", notificationsRouter);
 app.use("/api/storage", storageRouter);
 app.use("/api/disputes", disputesRouter);
+app.use("/api/monitoring", monitoringRouter);
 
 app.get("/health", (req: Request, res: Response) => {
   res.json({
