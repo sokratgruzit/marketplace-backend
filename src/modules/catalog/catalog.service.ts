@@ -5,6 +5,18 @@ import { logger } from "../../shared/logger";
 import { eventBus } from "../../shared/event-bus";
 import { slugify } from "../../shared/utils/slugify";
 
+export interface UpdateProductInput {
+  title?: string;
+  price?: number;
+  categoryId?: string | null;
+  description?: string | null;
+  mainImage?: string | null;
+  weight?: number;
+  length?: number;
+  width?: number;
+  height?: number;
+}
+
 export class CatalogService {
   /**
    * Создание новой динамической категории (Доступно только Admin)
@@ -162,10 +174,118 @@ export class CatalogService {
     return newProduct;
   }
   /**
+   * Обновление товара владельцем (vendor) или администратором (admin)
+   */
+  async updateProduct(
+    productId: string,
+    userId: string,
+    userRole: string,
+    data: UpdateProductInput,
+  ) {
+    const existingProduct = await this.getProductById(productId);
+
+    if (userRole !== "admin" && existingProduct.vendorId !== userId) {
+      logger.warn(
+        "catalog-service",
+        `Unauthorized product update attempt: user ${userId} tried to update product ${productId}`,
+      );
+      throw new Error("Forbidden: You can only update your own products");
+    }
+
+    const updatePayload: Record<string, any> = {
+      updatedAt: new Date(),
+    };
+
+    if (data.title !== undefined && data.title.trim() !== "") {
+      const trimmedTitle = data.title.trim();
+      updatePayload.title = trimmedTitle;
+      if (trimmedTitle !== existingProduct.title) {
+        const baseSlug = slugify(trimmedTitle);
+        let finalSlug = baseSlug;
+        let counter = 1;
+        let isSlugUnique = false;
+
+        while (!isSlugUnique) {
+          const [existingProductWithSlug] = await db
+            .select()
+            .from(products)
+            .where(eq(products.slug, finalSlug))
+            .limit(1);
+
+          if (
+            !existingProductWithSlug ||
+            existingProductWithSlug.id === productId
+          ) {
+            isSlugUnique = true;
+          } else {
+            finalSlug = `${baseSlug}-${counter}`;
+            counter++;
+          }
+        }
+        updatePayload.slug = finalSlug;
+      }
+    }
+
+    if (data.price !== undefined) updatePayload.price = data.price;
+    if (data.categoryId !== undefined)
+      updatePayload.categoryId = data.categoryId;
+    if (data.description !== undefined)
+      updatePayload.description = data.description;
+    if (data.mainImage !== undefined) updatePayload.mainImage = data.mainImage;
+    if (data.weight !== undefined) updatePayload.weight = data.weight;
+    if (data.length !== undefined) updatePayload.length = data.length;
+    if (data.width !== undefined) updatePayload.width = data.width;
+    if (data.height !== undefined) updatePayload.height = data.height;
+
+    const [updatedProduct] = await db
+      .update(products)
+      .set(updatePayload)
+      .where(eq(products.id, productId))
+      .returning();
+
+    logger.info(
+      "catalog-service",
+      `Product '${updatedProduct.id}' successfully updated by user ${userId}`,
+    );
+
+    return updatedProduct;
+  }
+
+  /**
+   * Удаление товара владельцем (vendor) или администратором (admin)
+   */
+  async deleteProduct(productId: string, userId: string, userRole: string) {
+    const existingProduct = await this.getProductById(productId);
+
+    if (userRole !== "admin" && existingProduct.vendorId !== userId) {
+      logger.warn(
+        "catalog-service",
+        `Unauthorized product delete attempt: user ${userId} tried to delete product ${productId}`,
+      );
+      throw new Error("Forbidden: You can only delete your own products");
+    }
+
+    await db.delete(products).where(eq(products.id, productId));
+
+    logger.info(
+      "catalog-service",
+      `Product '${productId}' successfully deleted by user ${userId}`,
+    );
+
+    await eventBus.publish("catalog", "catalog.product_deleted", {
+      productId: existingProduct.id,
+      vendorId: existingProduct.vendorId,
+    });
+
+    return { deletedId: productId };
+  }
+
+  /**
    * Получение списка всех товаров маркетплейса с пагинацией и фильтрацией по остаткам
    */
   async getAllProducts(options: {
     categoryId?: string;
+    vendorId?: string;
     page?: number;
     limit?: number;
     onlyAvailable?: boolean;
@@ -179,6 +299,10 @@ export class CatalogService {
     try {
       // 1. Динамическая сборка условий фильтрации через dsl-операторы Drizzle
       const whereConditions: any[] = [];
+
+      if (options.vendorId) {
+        whereConditions.push(eq(products.vendorId, options.vendorId));
+      }
 
       if (options.categoryId) {
         const childCategories = await db
@@ -229,8 +353,6 @@ export class CatalogService {
         .offset(offset)
         .orderBy(products.createdAt);
 
-      // ==========================================
-
       const totalPages = Math.ceil(total / limit);
 
       logger.info(
@@ -259,6 +381,8 @@ export class CatalogService {
         "Failed to retrieve paginated catalog data slice",
         {
           error: error.message,
+          cause: error?.cause?.message || error?.cause || null,
+          code: error?.code || error?.cause?.code || null,
         },
       );
       throw error;

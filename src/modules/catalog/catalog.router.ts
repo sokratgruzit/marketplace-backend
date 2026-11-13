@@ -13,6 +13,16 @@ router.get("/categories", catalogController.getAllCategories);
 // Создание товара (Только авторизованные продавцы/vendors)
 router.post("/products", authenticateJWT, catalogController.createProduct);
 
+// Обновление товара (Владелец товара или admin)
+router.patch("/products/:id", authenticateJWT, catalogController.updateProduct);
+
+// Удаление товара (Владелец товара или admin)
+router.delete(
+  "/products/:id",
+  authenticateJWT,
+  catalogController.deleteProduct,
+);
+
 // Получение списка всех товаров (Публичный роут с фильтрацией по query параметрам)
 router.get("/products", catalogController.getAllProducts);
 

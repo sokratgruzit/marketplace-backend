@@ -19,6 +19,7 @@ export const orders = ordersSchema.table("orders", {
   shippingCost: integer("shipping_cost"), // Стоимость доставки Почтой России в центах (заполняется после расчёта Саги)
   finalAmount: integer("final_amount"), // Итоговая сумма к оплате (totalPrice + shippingCost) в центах
   invoiceId: uuid("invoice_id"), // Плоская связь с модулем billing (ID выставленного счета)
+  trackingNumber: text("tracking_number"), // Трек-номер отправления (заполняется вендором при отгрузке)
 
   // ИСПРАВЛЕНИЕ: Изменили тип с text на jsonb для хранения структурированного адреса
   shippingAddress: jsonb("shipping_address").notNull(),
@@ -33,7 +34,7 @@ export const orderItems = ordersSchema.table("order_items", {
   id: uuid("id").defaultRandom().primaryKey(),
   orderId: uuid("order_id")
     .references(() => orders.id, { onDelete: "cascade" })
-    .notNull(), // Внутренняя связь разрешена
+    .notNull(), // ВнуInternal связь разрешена
   productId: uuid("product_id").notNull(), // Плоская связь с модулем catalog
   vendorId: uuid("vendor_id").notNull(), // Плоская связь с модулем users (для выплат вендорам)
   productTitle: text("product_title").default("Товар").notNull(), // Снапшот названия товара на момент покупки

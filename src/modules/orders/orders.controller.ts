@@ -86,6 +86,33 @@ export class OrdersController {
   }
 
   /**
+   * Handle fetching all orders containing products of the current vendor
+   */
+  async getVendorOrders(req: Request, res: Response): Promise<any> {
+    const vendorId = req.user?.id;
+
+    if (!vendorId) {
+      return res
+        .status(401)
+        .json({ error: "Unauthorized: User contextual data missing" });
+    }
+
+    try {
+      const vendorOrders = await ordersService.getVendorOrders(vendorId);
+      return res.json({ success: true, data: vendorOrders });
+    } catch (error: any) {
+      logger.error(
+        "orders-controller",
+        "Exception caught while retrieving vendor orders",
+        { error: error.message, vendorId },
+      );
+      return res
+        .status(500)
+        .json({ error: "Internal Server Error", details: error.message });
+    }
+  }
+
+  /**
    * Handle fetching detailed info for a specific order
    */
   async getById(req: Request, res: Response): Promise<any> {
@@ -144,6 +171,61 @@ export class OrdersController {
         "Exception caught during order status modification",
         { error: error.message, orderId },
       );
+      return res
+        .status(500)
+        .json({ error: "Internal Server Error", details: error.message });
+    }
+  }
+
+  /**
+   * Handle updating order status and tracking number by the vendor
+   */
+  async changeVendorStatus(req: Request, res: Response): Promise<any> {
+    const vendorId = req.user?.id;
+    const orderId = req.params.id as string;
+    const { status, trackingNumber } = req.body;
+
+    if (!vendorId) {
+      return res
+        .status(401)
+        .json({ error: "Unauthorized: User contextual data missing" });
+    }
+
+    if (!status) {
+      return res
+        .status(400)
+        .json({ error: 'Bad Request: "status" field is required' });
+    }
+
+    try {
+      const updatedOrder = await ordersService.updateVendorOrderStatus(
+        orderId,
+        vendorId,
+        status,
+        trackingNumber,
+      );
+      return res.json({
+        success: true,
+        message: "Order status updated by vendor successfully",
+        data: updatedOrder,
+      });
+    } catch (error: any) {
+      logger.error(
+        "orders-controller",
+        "Exception caught during vendor order status modification",
+        { error: error.message, orderId, vendorId },
+      );
+
+      if (
+        error.message.includes("not found") ||
+        error.message.includes("access denied")
+      ) {
+        return res.status(404).json({ error: error.message });
+      }
+      if (error.message.includes("Invalid vendor status")) {
+        return res.status(400).json({ error: error.message });
+      }
+
       return res
         .status(500)
         .json({ error: "Internal Server Error", details: error.message });

@@ -8,6 +8,22 @@ const router = Router();
 // All order endpoints require a valid JWT token
 router.post("/create", authenticateJWT, ordersController.create);
 router.get("/", authenticateJWT, ordersController.getAll);
+
+// Vendor-specific order endpoints (must be registered before /:id)
+router.get(
+  "/vendor",
+  authenticateJWT,
+  authorizeRoles(["vendor"]),
+  ordersController.getVendorOrders,
+);
+
+router.patch(
+  "/:id/vendor-status",
+  authenticateJWT,
+  authorizeRoles(["vendor"]),
+  ordersController.changeVendorStatus,
+);
+
 router.get("/:id", authenticateJWT, ordersController.getById);
 
 // Endpoint for the customer to cancel their own pending order

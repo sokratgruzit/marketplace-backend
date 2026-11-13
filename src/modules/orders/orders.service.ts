@@ -227,7 +227,6 @@ export class OrdersService {
       throw error;
     }
   }
-
   /**
    * Cancel order by customer or by system compensation policy
    */
@@ -280,7 +279,7 @@ export class OrdersService {
               );
             }
 
-            // 2. Ломаем стейт-машину Саги, чтобы BullMQ воркер проигнорировал любые другие триггеры
+            // 2. Ломаем стейт-машину Саги, чтобы BullMQ воркер проигнорировал любые другие тригеры
             await tx
               .update(sagaProcesses)
               .set({
@@ -365,6 +364,135 @@ export class OrdersService {
       });
       throw error;
     }
+  }
+
+  /**
+   * Получение всех заказов, содержащих товары конкретного продавца (vendor)
+   */
+  async getVendorOrders(vendorId: string): Promise<any[]> {
+    try {
+      const vendorItems = await db
+        .select()
+        .from(orderItems)
+        .where(eq(orderItems.vendorId, vendorId));
+
+      if (vendorItems.length === 0) return [];
+
+      const orderIds = Array.from(
+        new Set(vendorItems.map((item) => item.orderId)),
+      );
+
+      const vendorOrders = await db
+        .select()
+        .from(orders)
+        .where(inArray(orders.id, orderIds))
+        .orderBy(desc(orders.createdAt));
+
+      const itemsByOrderId = new Map<string, any[]>();
+      for (const item of vendorItems) {
+        const list = itemsByOrderId.get(item.orderId) ?? [];
+        list.push(item);
+        itemsByOrderId.set(item.orderId, list);
+      }
+
+      return vendorOrders.map((order) => {
+        const items = itemsByOrderId.get(order.id) ?? [];
+        const vendorTotal = items.reduce(
+          (sum, item) => sum + item.price * item.quantity,
+          0,
+        );
+
+        return {
+          ...order,
+          items,
+          vendorTotal,
+        };
+      });
+    } catch (error: any) {
+      logger.error("orders-service", "Failed to fetch vendor orders", {
+        error: error.message,
+        vendorId,
+      });
+      throw error;
+    }
+  }
+
+  /**
+   * Обновление статуса заказа и трек-номера продавцом (vendor)
+   */
+  async updateVendorOrderStatus(
+    orderId: string,
+    vendorId: string,
+    status: string,
+    trackingNumber?: string,
+  ): Promise<any> {
+    const ALLOWED_VENDOR_STATUSES: string[] = [
+      OrderStatus.CONFIRMED,
+      OrderStatus.SHIPPED,
+      OrderStatus.DELIVERED,
+    ];
+
+    if (!ALLOWED_VENDOR_STATUSES.includes(status)) {
+      throw new Error(
+        `Invalid vendor status transition: '${status}'. Allowed values: ${ALLOWED_VENDOR_STATUSES.join(", ")}`,
+      );
+    }
+
+    const vendorItems = await db
+      .select()
+      .from(orderItems)
+      .where(
+        and(eq(orderItems.orderId, orderId), eq(orderItems.vendorId, vendorId)),
+      );
+
+    if (vendorItems.length === 0) {
+      throw new Error("Order not found or access denied for this vendor");
+    }
+
+    const [existingOrder] = await db
+      .select()
+      .from(orders)
+      .where(eq(orders.id, orderId))
+      .limit(1);
+
+    if (!existingOrder) {
+      throw new Error(`Order with ID ${orderId} not found`);
+    }
+
+    const updatePayload: Record<string, any> = {
+      status,
+      updatedAt: new Date(),
+    };
+
+    if (trackingNumber !== undefined) {
+      updatePayload.trackingNumber = trackingNumber.trim() || null;
+    }
+
+    const [updatedOrder] = await db
+      .update(orders)
+      .set(updatePayload)
+      .where(eq(orders.id, orderId))
+      .returning();
+
+    logger.info("orders-service", "Vendor updated order status", {
+      orderId,
+      vendorId,
+      status,
+      trackingNumber: updatedOrder.trackingNumber,
+    });
+
+    await eventBus.publish("orders", "order.status_updated", {
+      orderId: updatedOrder.id,
+      userId: updatedOrder.userId,
+      vendorId,
+      status: updatedOrder.status,
+      trackingNumber: updatedOrder.trackingNumber,
+    });
+
+    return {
+      ...updatedOrder,
+      items: vendorItems,
+    };
   }
 }
 
